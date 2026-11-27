@@ -275,7 +275,9 @@ process.stdout.write(JSON.stringify({result,effects}));
 			env = {key: value for key, value in os.environ.items() if key not in ("NODE_OPTIONS", "NODE_PATH")}
 			result = subprocess.run([node, "-e", wrapper], input=json.dumps(payload), text=True, encoding="utf-8", capture_output=True, timeout=8, env=env)
 			self.assertEqual(result.returncode, 0, result.stderr)
-			self.assertEqual(json.loads(result.stdout), {"result": expected, "effects": 0})
+			packet = json.loads(result.stdout)
+			self.assertIsInstance(packet["result"].pop("diagnostic"), dict)
+			self.assertEqual(packet, {"result": expected, "effects": 0})
 
 	def test_real_javascript_readiness_and_snapshot_report_each_page_unknown_branch(self):
 		node = shutil.which("node")
@@ -292,7 +294,10 @@ process.stdout.write(JSON.stringify(new Function(p.script)()));
 				result = subprocess.run([node, "-e", wrapper], input=json.dumps({"script": script, "branch": branch}), text=True, encoding="utf-8", capture_output=True, timeout=8,
 					env={key: value for key, value in os.environ.items() if key not in ("NODE_OPTIONS", "NODE_PATH")})
 				self.assertEqual(result.returncode, 0, "synthetic JavaScript failed")
-				self.assertEqual(json.loads(result.stdout), {"error": "page_unknown", "reason": branch})
+				packet = json.loads(result.stdout)
+				if script == referrals._SNAPSHOT:
+					self.assertIsInstance(packet.pop("diagnostic"), dict)
+				self.assertEqual(packet, {"error": "page_unknown", "reason": branch})
 
 
 class ReferralStoreTests(unittest.TestCase):
