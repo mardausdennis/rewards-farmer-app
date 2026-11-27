@@ -29,10 +29,13 @@ DIAGNOSTIC_DOM = DOM.replace("this.hidden=false", "this.hidden=Boolean(attrs.hid
 
 
 class ReferralDiagnosticTests(unittest.TestCase):
+	# Bound a hung child, not interpreter startup or Windows pipe scheduling.
+	DOM_PROCESS_HANG_TIMEOUT = 30
+
 	def dom(self, **values):
 		packet = {"script": referrals._SNAPSHOT, "summary": SUMMARY, **values}
 		result = subprocess.run([shutil.which("node"), "-e", DIAGNOSTIC_DOM], input=json.dumps(packet), text=True,
-			encoding="utf-8", capture_output=True, timeout=8, env={k: v for k, v in os.environ.items() if k not in ("NODE_OPTIONS", "NODE_PATH")})
+			encoding="utf-8", capture_output=True, timeout=self.DOM_PROCESS_HANG_TIMEOUT, env={k: v for k, v in os.environ.items() if k not in ("NODE_OPTIONS", "NODE_PATH")})
 		self.assertEqual(result.returncode, 0, result.stderr)
 		value = json.loads(result.stdout)
 		self.assertEqual(value["effects"], 0)
