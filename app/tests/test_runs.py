@@ -233,7 +233,7 @@ class RunReductionTests(unittest.TestCase):
 				tail = runs.LiveTail(lambda topic, data: pushes.append((topic, data)), {}, "profiles")
 				tail.poll()
 				pushes.clear()
-				diagnostic = referrals._diagnostic_record({"copy_ready_ms": 500, "snapshot_ms": 520,
+				diagnostic = referrals._diagnostic_record({"copy_ready_ms": 500, "snapshot_ms": 1520, "figures_wait_ms": 1000, "figures_block_seen": True,
 					"location_class": "referral", "root_found": True}, referrals.ReferralState())
 				run_record.append_event(str(path), "referral_figures_diagnostic", run_id, account="default", **diagnostic)
 				self.assertEqual(run_record.read_events(str(path))[-1]["v"], 1)

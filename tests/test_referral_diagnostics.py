@@ -6,6 +6,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -60,9 +61,9 @@ class ReferralDiagnosticTests(unittest.TestCase):
 		self.assertIs(diagnostic["node_limit_exceeded"], False)
 		self.assertEqual(diagnostic["location_class"], "referral")
 
-	def test_late_block_stays_unknown_without_wait_retry_or_new_navigation(self):
+	def test_late_block_is_read_after_heading_wait_without_new_navigation(self):
 		clock, driver = Clock(), Driver()
-		early, late = self.dom(summary=[]), self.dom()
+		early, late = self.dom(summary=[], secondHeading="Still loading"), self.dom()
 		def get(url):
 			driver.loads.append(url)
 			clock.now += .5
@@ -71,21 +72,186 @@ class ReferralDiagnosticTests(unittest.TestCase):
 			if script == referrals._READY:
 				clock.now += .125
 				return {"ready": True}
+			if script == getattr(referrals, "_FIGURES_READY", None):
+				return {"ready": clock.now >= 1}
 			clock.now += .025
 			return early if clock.now < 1 else late
 		driver.get, driver.execute_script = get, extract
 		with patch.object(referrals, "time", clock):
 			state, diagnostic = self.read(driver)
 		self.assertTrue(state.link_found)
-		self.assertIsNone(state.referrals)
-		self.assertEqual((diagnostic["copy_ready_ms"], diagnostic["snapshot_ms"]), (625, 650))
-		self.assertEqual(diagnostic["figures_state"], "unknown")
-		self.assertFalse(diagnostic["summary"]["referrals"]["present"])
+		self.assertEqual((state.referrals, state.earned_points, state.pending_points), (13, 170, 0))
+		self.assertEqual((diagnostic["copy_ready_ms"], diagnostic["snapshot_ms"]), (625, 1150))
+		self.assertEqual(diagnostic["figures_state"], "read")
+		self.assertTrue(diagnostic["summary"]["referrals"]["present"])
+		self.assertEqual(diagnostic["figures_wait_ms"], 500)
+		self.assertIs(diagnostic["figures_block_seen"], True)
 		self.assertEqual(driver.loads, [referrals.TARGET])
-		self.assertEqual(driver.scripts, [referrals._READY, referrals._SNAPSHOT])
+		self.assertEqual(driver.scripts, [referrals._READY] + [referrals._FIGURES_READY] * 3 + [referrals._SNAPSHOT])
+		self.assertEqual(clock.sleeps, [.25, .25])
+
+	def test_summary_readiness_uses_exact_visible_headings_not_numeric_values(self):
+		self.assertEqual(self.dom(script=referrals._FIGURES_READY, summary=[]), {"ready": True})
+		for values in ({"secondHeading": "Still loading"}, {"hiddenHeading": True}, {"section": "Other"}):
+			with self.subTest(variant=list(values)):
+				self.assertEqual(self.dom(script=referrals._FIGURES_READY, **values), {"ready": False})
+
+	def test_block_never_appears_preserves_link_and_unknown_after_shared_bound(self):
+		clock, driver = Clock(), Driver(raw=self.dom(summary=[], secondHeading="Still loading"))
+		original = driver.execute_script
+		def extract(script):
+			if script == referrals._FIGURES_READY:
+				driver.scripts.append(script)
+				return {"ready": False}
+			return original(script)
+		driver.execute_script = extract
+		with patch.object(referrals, "time", clock):
+			state, diagnostic = self.read(driver)
+		self.assertTrue(state.link_found)
+		self.assertIsNone(state.unreadable)
+		self.assertIsNone(state.referrals)
+		self.assertEqual(clock.now, referrals.READY_TIMEOUT)
+		self.assertEqual(clock.sleeps, [referrals.POLL_INTERVAL] * 60)
+		self.assertEqual(driver.scripts.count(referrals._SNAPSHOT), 1)
+		self.assertEqual(driver.loads, [referrals.TARGET])
+		self.assertEqual(diagnostic["figures_wait_ms"], 15000)
+		self.assertIs(diagnostic["figures_block_seen"], False)
+		self.assertEqual(diagnostic["figures_state"], "unknown")
+
+	def test_immediate_block_adds_one_probe_but_no_sleep(self):
+		clock, driver = Clock(), Driver(raw=self.dom())
+		with patch.object(referrals, "time", clock):
+			state, diagnostic = self.read(driver)
+		self.assertEqual(state.referrals, 13)
 		self.assertEqual(clock.sleeps, [])
-		clock.now = 1
-		self.assertEqual(set(driver.execute_script(referrals._SNAPSHOT)["figures"]), {"referrals", "earned_points", "pending_points"})
+		self.assertEqual(driver.scripts, [referrals._READY, referrals._FIGURES_READY, referrals._SNAPSHOT])
+		self.assertEqual(diagnostic["figures_wait_ms"], 0)
+		self.assertIs(diagnostic["figures_block_seen"], True)
+
+	def test_copy_wait_and_figures_polling_share_one_deadline_with_command_latency(self):
+		clock, driver = Clock(), Driver()
+		connection = SimpleNamespace(_client_config=SimpleNamespace(timeout="original"), _conn=SimpleNamespace(request=lambda *args, **kwargs: None))
+		driver.command_executor = connection
+		budgets = []
+		def extract(script):
+			driver.scripts.append(script)
+			if script == referrals._READY:
+				clock.now = 14.5
+				return {"ready": True}
+			if script == referrals._FIGURES_READY:
+				budgets.append(connection._client_config.timeout.total)
+				clock.now += connection._client_config.timeout.total
+				return {"ready": False}
+			return {"link": LINK}
+		driver.execute_script = extract
+		with patch.object(referrals, "time", clock):
+			state, diagnostic = self.read(driver)
+		self.assertTrue(state.link_found)
+		self.assertEqual(budgets, [.5])
+		self.assertEqual(clock.now, 15)
+		self.assertEqual(clock.sleeps, [])
+		self.assertEqual(diagnostic["figures_wait_ms"], 500)
+		self.assertIs(diagnostic["figures_block_seen"], False)
+		self.assertEqual(connection._client_config.timeout, "original")
+
+	def test_figure_readiness_exception_falls_back_to_the_original_snapshot(self):
+		clock, driver = Clock(), Driver()
+		original = driver.execute_script
+		def extract(script):
+			if script == referrals._FIGURES_READY:
+				clock.now += 2
+				raise RuntimeError(MARKERS[1])
+			return original(script)
+		driver.execute_script = extract
+		with patch.object(referrals, "time", clock):
+			state, diagnostic = self.read(driver)
+		self.assertTrue(state.link_found)
+		self.assertEqual(diagnostic["figures_wait_ms"], 2000)
+		self.assertIs(diagnostic["figures_block_seen"], False)
+		self.assertNotIn(MARKERS[1], json.dumps(diagnostic))
+
+	def test_block_first_seen_after_deadline_does_not_extend_the_shared_wait(self):
+		clock, driver = Clock(), Driver()
+		def extract(script):
+			driver.scripts.append(script)
+			if script == referrals._READY:
+				clock.now = 14.75
+				return {"ready": True}
+			if script == referrals._FIGURES_READY:
+				clock.now = 15.1
+				return {"ready": True}
+			return {"link": LINK}
+		driver.execute_script = extract
+		with patch.object(referrals, "time", clock):
+			state, diagnostic = self.read(driver)
+		# Virtual command return overhead, not a zero-tolerance wall-clock gate.
+		self.assertTrue(state.link_found)
+		self.assertEqual(clock.sleeps, [])
+		self.assertIs(diagnostic["figures_block_seen"], False)
+		self.assertEqual(diagnostic["figures_wait_ms"], 350)
+		self.assertEqual(driver.scripts.count(referrals._FIGURES_READY), 1)
+
+	def test_frozen_clock_still_has_a_fixed_poll_cap_and_one_snapshot(self):
+		clock, driver = Clock(), Driver()
+		clock.sleep = lambda seconds: None
+		def extract(script):
+			driver.scripts.append(script)
+			if script == referrals._READY:
+				return {"ready": True}
+			if script == referrals._FIGURES_READY:
+				return {"ready": False}
+			return {"link": LINK}
+		driver.execute_script = extract
+		with patch.object(referrals, "time", clock):
+			state, diagnostic = self.read(driver)
+		self.assertTrue(state.link_found)
+		self.assertEqual(driver.scripts.count(referrals._FIGURES_READY), 61)
+		self.assertEqual(driver.scripts.count(referrals._SNAPSHOT), 1)
+		self.assertIs(diagnostic["figures_block_seen"], False)
+
+	def test_signout_and_challenge_during_figure_wait_discard_link_without_snapshot(self):
+		for code in ("signed_out", "challenge"):
+			with self.subTest(code=code):
+				clock, driver = Clock(), Driver()
+				def extract(script):
+					driver.scripts.append(script)
+					if script == referrals._READY:
+						return {"ready": True}
+					return {"ready": False} if clock.now == 0 else {"error": code, "text": MARKERS[2], "link": LINK}
+				driver.execute_script = extract
+				with patch.object(referrals, "time", clock):
+					state, diagnostic = self.read(driver)
+				self.assertEqual(state.unreadable, code)
+				self.assertFalse(state.link_found)
+				self.assertNotIn(referrals._SNAPSHOT, driver.scripts)
+				self.assertEqual(clock.sleeps, [.25])
+				self.assertIs(diagnostic["figures_block_seen"], False)
+				self.assertIsNone(diagnostic["snapshot_ms"])
+				for marker in (*MARKERS, LINK):self.assertNotIn(marker, json.dumps(diagnostic))
+
+	def test_login_host_during_figure_wait_stops_without_following_it(self):
+		clock, driver = Clock(), Driver()
+		def extract(script):
+			driver.scripts.append(script)
+			if script == referrals._READY:
+				return {"ready": True}
+			driver.current_url = "https://login.live.com/?secret=" + MARKERS[1]
+			return {"ready": False}
+		driver.execute_script = extract
+		with patch.object(referrals, "time", clock):
+			state, diagnostic = self.read(driver)
+		self.assertEqual((state.unreadable, state.reason), ("signed_out", "location"))
+		self.assertEqual(diagnostic["location_class"], "signed_out")
+		self.assertEqual(driver.loads, [referrals.TARGET])
+		self.assertNotIn(referrals._SNAPSHOT, driver.scripts)
+
+	def test_new_diagnostic_fields_have_strict_types_and_never_export_private_values(self):
+		for elapsed, seen, expected_ms, expected_seen in ((500, True, 500, True), (True, 1, None, False),
+			(MARKERS[0], MARKERS[2], None, False), (-1, [], None, False)):
+			packet = referrals._diagnostic_record({"figures_wait_ms": elapsed, "figures_block_seen": seen}, referrals.ReferralState())
+			self.assertEqual(packet["figures_wait_ms"], expected_ms)
+			self.assertIs(packet["figures_block_seen"], expected_seen)
+			for marker in (*MARKERS, LINK):self.assertNotIn(marker, json.dumps(packet))
 
 	def test_missing_heading_records_area_rejection_without_admitting_summary(self):
 		state, diagnostic = self.read(Driver(raw=self.dom(secondHeading="Other")))
@@ -177,6 +343,8 @@ class ReferralDiagnosticTests(unittest.TestCase):
 			events = run_record.read_events(recorder.path)
 			diagnostic = next(e for e in events if e["type"] == "referral_figures_diagnostic")
 			self.assertEqual((diagnostic["run"], diagnostic["account"], diagnostic["v"]), (RUN, "synthetic", 1))
+			self.assertIs(type(diagnostic["figures_wait_ms"]), int)
+			self.assertIs(diagnostic["figures_block_seen"], True)
 			self.assertEqual(len([e for e in events if e["type"] == "referral_figures_diagnostic"]), 1)
 			# Existing referral_state is unchanged and may still hold its documented
 			# numeric observations; the new record never copies those values.

@@ -92,6 +92,11 @@ const buttons = [...root.querySelectorAll('button,[role="button"]')].filter(n =>
 if (buttons.length !== 1) return {error:buttons.length ? 'link_ambiguous' : 'page_unknown',reason:buttons.length ? 'copy_button_ambiguous' : 'no_copy_button'};
 """
 _READY = _PAGE_CHECK + "return {ready:true};"
+_FIGURES_READY = _PAGE_CHECK + r"""
+const visible=n=>!n.hidden && n.getAttribute('aria-hidden')!=='true' && (!n.closest || !n.closest('[aria-hidden="true"],[hidden]')) && (!n.getClientRects || n.getClientRects().length>0);
+const headings=[...root.querySelectorAll('h2,h3,[role="heading"]')];
+return {ready:['your referrals','your friends'].every(label=>headings.some(h=>visible(h)&&norm(h.textContent)===label))};
+"""
 _FIGURES = r"""
 // Only exact label/value relationships are observations. Never return a
 // person's row, count DOM entries or infer a zero from an empty section.
@@ -273,6 +278,8 @@ def _diagnostic_record(observed, state):
 	figures = _figures({key: getattr(state, key, None) for key in FIGURE_FIELDS}) if state.unreadable in (None, "link_missing") else {}
 	return {"copy_ready_ms": count(observed.get("copy_ready_ms"), 2147483647),
 		"snapshot_ms": count(observed.get("snapshot_ms"), 2147483647),
+		"figures_wait_ms": count(observed.get("figures_wait_ms"), 2147483647),
+		"figures_block_seen": observed.get("figures_block_seen") is True,
 		"root_found": raw.get("root_found") if type(raw.get("root_found")) is bool else observed.get("root_found") if type(observed.get("root_found")) is bool else None,
 		"location_class": observed.get("location_class") if observed.get("location_class") in ("referral", "signed_out", "other", "unavailable") else "unavailable",
 		"node_limit_exceeded": raw.get("node_limit_exceeded") if type(raw.get("node_limit_exceeded")) is bool else None,
@@ -316,8 +323,7 @@ def _page_failure(raw):
 		reason=reason if isinstance(reason, str) and reason in REASON_CODES else None)
 
 
-def _wait_ready(driver, diagnostic):
-	deadline = time.monotonic() + READY_TIMEOUT
+def _wait_ready(driver, diagnostic, deadline):
 	failure = ReferralState(unreadable="page_unknown", reason="not_complete")
 	# At most 61 probes including the initial one; no unbounded fake-clock loop.
 	for attempt in range(int(READY_TIMEOUT / POLL_INTERVAL) + 1):
@@ -345,6 +351,44 @@ def _wait_ready(driver, diagnostic):
 	return failure
 
 
+def _wait_figures(driver, diagnostic, deadline):
+	"""Share copy readiness's deadline; a missing summary never loses the link."""
+	began = time.monotonic()
+	diagnostic["figures_block_seen"] = False
+	try:
+		for _ in range(int(READY_TIMEOUT / POLL_INTERVAL) + 1):
+			remaining = deadline - time.monotonic()
+			if remaining <= 0:
+				return None
+			with _command_timeout(driver, min(2, remaining)):
+				location = driver.current_url
+				if not _allowed_page(location):
+					diagnostic["location_class"] = "signed_out" if _location_error(location) == "signed_out" else "other"
+					return ReferralState(unreadable=_location_error(location), reason="location")
+				remaining = deadline - time.monotonic()
+				if remaining <= 0:
+					return None
+				with _command_timeout(driver, min(2, remaining)):
+					raw = driver.execute_script(_FIGURES_READY)
+			if isinstance(raw, dict) and raw.get("ready") is True and not raw.get("error"):
+				diagnostic["figures_block_seen"] = time.monotonic() <= deadline
+				return None
+			failure = _page_failure(raw)
+			if failure.unreadable in ("signed_out", "challenge"):
+				return failure
+			remaining = deadline - time.monotonic()
+			if remaining <= 0:
+				return None
+			time.sleep(min(POLL_INTERVAL, remaining))
+		return None
+	except Exception:
+		# This extra readiness observation cannot invalidate an otherwise usable
+		# link. The final snapshot still performs the original page/gate checks.
+		return None
+	finally:
+		diagnostic["figures_wait_ms"] = max(0, round((time.monotonic() - began) * 1000))
+
+
 def _read_page(driver, diagnostic):
 	try:
 		with _command_timeout(driver, 65):
@@ -355,7 +399,11 @@ def _read_page(driver, diagnostic):
 		diagnostic["location_class"] = "referral" if _allowed_page(location) else "signed_out" if _location_error(location) == "signed_out" else "other"
 		if not _allowed_page(location):
 			return ReferralState(unreadable=_location_error(location), reason="location")
-		failure = _wait_ready(driver, diagnostic)
+		deadline = time.monotonic() + READY_TIMEOUT
+		failure = _wait_ready(driver, diagnostic, deadline)
+		if failure is not None:
+			return failure
+		failure = _wait_figures(driver, diagnostic, deadline)
 		if failure is not None:
 			return failure
 		with _command_timeout(driver, 8):
