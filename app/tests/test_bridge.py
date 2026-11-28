@@ -25,6 +25,9 @@ class Failure(ValueError):
 
 
 class BridgeTests(unittest.TestCase):
+	BLOCKED_OPERATION_GUARD = 30
+	THREAD_COMPLETION_BOUND = 10
+
 	def setUp(self):
 		for target in ("rfapp.bridge.subprocess.Popen", "rfapp.bridge.subprocess.run", "requests.sessions.Session.request", "rfapp.bridge.os.startfile"):
 			guard = patch(target, side_effect=AssertionError("Unpatched external effect in bridge test"), create=True)
@@ -449,7 +452,9 @@ class BridgeTests(unittest.TestCase):
 		self.deps["settings"].save.side_effect = save
 		threads = [threading.Thread(target=self.api.save_settings, args=({"changes": {}},)) for _ in range(8)]
 		for thread in threads: thread.start()
-		for thread in threads: thread.join(2)
+		for thread in threads: thread.join(self.THREAD_COMPLETION_BOUND)
+		self.assertTrue(all(not thread.is_alive() for thread in threads))
+		self.assertEqual(self.deps["settings"].save.call_count, len(threads))
 		self.assertEqual(overlaps, [])
 
 	def test_dialog_http_and_file_reads_do_not_hold_the_shared_lock(self):
@@ -457,12 +462,16 @@ class BridgeTests(unittest.TestCase):
 		webview = SimpleNamespace(FileDialog=SimpleNamespace(OPEN=1, FOLDER=2, SAVE=3))
 		for operation in ("pick_path", "export_dialog", "export_file", "models", "updates", "log_read", "slow_mutation"):
 			with self.subTest(operation=operation):
-				entered, release, stopped = threading.Event(), threading.Event(), threading.Event()
+				entered, release, exited, stopped = (threading.Event() for _ in range(4))
+				ordering = []
 				def blocking(value):
 					entered.set()
-					if not release.wait(3):
-						raise AssertionError("Blocked test operation was not released")
-					return value
+					try:
+						if not release.wait(self.BLOCKED_OPERATION_GUARD):
+							raise AssertionError("Blocked test operation was not released")
+						return value
+					finally:
+						exited.set()
 				self.deps["run_lock"].status.return_value = SimpleNamespace(run_id=RUN_ID, supervisor_pid=12345)
 				response = Mock()
 				response.json.return_value = {"models": []}
@@ -485,34 +494,47 @@ class BridgeTests(unittest.TestCase):
 					worker.start()
 					stopper = None
 					try:
-						self.assertTrue(entered.wait(1))
+						self.assertTrue(entered.wait(self.THREAD_COMPLETION_BOUND))
 						def stop():
 							self.assertTrue(self.api.stop_run({"run_id": RUN_ID})["ok"])
 							with self.api._lock:
+								ordering.append((entered.is_set(), release.is_set(), exited.is_set(), worker.is_alive()))
 								stopped.set()
 						stopper = threading.Thread(target=stop)
 						stopper.start()
-						self.assertTrue(stopped.wait(1), "Stop or live shared state waited for " + operation)
+						self.assertTrue(stopped.wait(self.THREAD_COMPLETION_BOUND), "Stop did not finish while blocked: " + operation)
+						self.assertEqual(ordering, [(True, False, False, True)], operation)
 					finally:
 						release.set()
-						worker.join(4)
+						worker.join(self.THREAD_COMPLETION_BOUND)
 						if stopper:
-							stopper.join(4)
+							stopper.join(self.THREAD_COMPLETION_BOUND)
 					self.assertFalse(worker.is_alive())
 					self.assertFalse(stopper.is_alive())
 
 	def test_settings_and_pause_writes_serialize_and_preserve_both_changes(self):
 		path = self.home / ".env"
 		path.write_text("STATE='{}'\n", encoding="utf-8")
-		save_entered, both_called, pause_entered, release = (threading.Event() for _ in range(4))
+		save_entered, both_called, pause_entered, release, contended = (threading.Event() for _ in range(5))
+		lock = threading.RLock()
+		class ObservedLock:
+			def __enter__(self):
+				if not lock.acquire(blocking=False):
+					contended.set()
+					lock.acquire()
+			def __exit__(self, *args):
+				lock.release()
+		self.api._settings_lock = ObservedLock()
+		ordering = []
 		results = {}
 		def write(changes):
 			before = json.loads(module.dotenv_values(path)["STATE"])
 			if "notify.policy" in changes:
 				save_entered.set()
-				if not both_called.wait(3) or not release.wait(3):
+				if not both_called.wait(self.BLOCKED_OPERATION_GUARD) or not release.wait(self.BLOCKED_OPERATION_GUARD):
 					raise AssertionError("Overlapping writers were not released")
 			else:
+				ordering.append(release.is_set())
 				pause_entered.set()
 			before.update(changes)
 			path.write_text("STATE='" + json.dumps(before) + "'\n", encoding="utf-8")
@@ -531,21 +553,23 @@ class BridgeTests(unittest.TestCase):
 		second = threading.Thread(target=change_pause)
 		first.start()
 		try:
-			self.assertTrue(save_entered.wait(1))
+			self.assertTrue(save_entered.wait(self.THREAD_COMPLETION_BOUND))
 			second.start()
-			self.assertTrue(both_called.wait(1))
-			overlapped = pause_entered.wait(.15)
+			self.assertTrue(both_called.wait(self.THREAD_COMPLETION_BOUND))
+			self.assertTrue(contended.wait(self.THREAD_COMPLETION_BOUND))
+			self.assertFalse(release.is_set())
+			self.assertFalse(pause_entered.is_set(), "Second writer passed the held transaction lock")
 		finally:
 			release.set()
-			first.join(4)
+			first.join(self.THREAD_COMPLETION_BOUND)
 			if second.ident:
-				second.join(4)
+				second.join(self.THREAD_COMPLETION_BOUND)
 		self.assertFalse(first.is_alive())
 		self.assertFalse(second.is_alive())
 		self.assertTrue(results["save"]["ok"])
 		self.assertTrue(results["pause"]["ok"])
 		self.assertEqual(json.loads(module.dotenv_values(path)["STATE"]), {"notify.policy": "errors", "account.paused": True})
-		self.assertFalse(overlapped, "Account mutation entered a concurrent read/write transaction")
+		self.assertEqual(ordering, [True], "Account write must follow release of the first transaction")
 
 	def test_all_mutation_entrypoints_use_one_lock_but_stop_does_not(self):
 		class ProbeLock:

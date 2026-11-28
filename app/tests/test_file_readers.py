@@ -20,6 +20,8 @@ from rfapp import accounts_admin, bridge, envfile, prefs, settings, signin, wind
 
 
 class FileReaderCallsiteTests(unittest.TestCase):
+	REPLACEMENT_HANDSHAKE_BOUND = 10
+
 	def setUp(self):
 		self.temp = tempfile.TemporaryDirectory()
 		self.addCleanup(self.temp.cleanup)
@@ -200,7 +202,7 @@ class FileReaderCallsiteTests(unittest.TestCase):
 				# Expose one real in-flight replacement to the reader. This
 				# prevents pacing from turning the test into disjoint I/O.
 				first_pending.set()
-				if not reader_observed_pending.wait(1):
+				if not reader_observed_pending.wait(self.REPLACEMENT_HANDSHAKE_BOUND):
 					raise AssertionError("Reader did not observe the pending replacement")
 			actual_replace(source, target)
 		def open_file(path, *args, **kwargs):
@@ -252,7 +254,7 @@ class FileReaderCallsiteTests(unittest.TestCase):
 		def reader():
 			start.wait()
 			try:
-				if not first_pending.wait(1):
+				if not first_pending.wait(self.REPLACEMENT_HANDSHAKE_BOUND):
 					raise AssertionError("Writer did not publish a pending replacement")
 				while not stop.is_set():
 					values = settings._env()

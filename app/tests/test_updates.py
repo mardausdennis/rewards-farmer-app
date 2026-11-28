@@ -15,6 +15,9 @@ from rfapp import __version__
 
 
 class UpdateTests(unittest.TestCase):
+	BLOCKED_REQUEST_GUARD = 30
+	THREAD_COMPLETION_BOUND = 10
+
 	def setUp(self):
 		guard = patch("requests.sessions.Session.request", side_effect=AssertionError("Unpatched HTTP transport in update test"))
 		guard.start()
@@ -138,25 +141,35 @@ class UpdateTests(unittest.TestCase):
 			deps = {"updates": self.module, "prefs": prefs, "settings": SimpleNamespace(load=lambda: {}, save=save_settings, validate=lambda *args: {}, user_data_dir=lambda: home), "accounts_admin": SimpleNamespace(list_accounts=lambda: {"accounts": [account]}), "runs": SimpleNamespace(overview=lambda *args: {"accounts": [{"account_id": "account-1", "goal": {"target": load()["goals"]["account-1"]}}]}), "schedule": SimpleNamespace(status=lambda: {"mode": "manual"})}
 			api = Bridge(dependencies=deps)
 			self.addCleanup(api._close)
-			entered, release, goal_done, settings_done, module_lock_free = (threading.Event() for _ in range(5))
+			entered, release, request_exited, goal_done, settings_done, module_lock_free = (threading.Event() for _ in range(6))
 			response = self.get.return_value
 			def request(*args, **kwargs):
 				entered.set()
-				if not release.wait(4):
-					raise AssertionError("Update request was not released")
-				return response
+				try:
+					if not release.wait(self.BLOCKED_REQUEST_GUARD):
+						raise AssertionError("Update request was not released")
+					return response
+				finally:
+					request_exited.set()
 			self.get.side_effect = request
 			results = {}
+			ordering = {}
+			def completed(name, done):
+				# Capture independence in the completing thread, before release.
+				ordering[name] = (entered.is_set(), release.is_set(), request_exited.is_set(), worker.is_alive())
+				done.set()
 			def set_goal():
 				results["goal"] = api.set_goal({"account_id": "account-1", "target": 1000})
-				goal_done.set()
+				completed("goal", goal_done)
 			def set_settings():
 				results["settings"] = api.save_settings({"changes": {"notify.policy": "errors"}})
-				settings_done.set()
+				completed("settings", settings_done)
 			def module_probe():
-				if self.module._lock.acquire(timeout=1):
-					module_lock_free.set()
-					self.module._lock.release()
+				if self.module._lock.acquire(timeout=self.THREAD_COMPLETION_BOUND):
+					try:
+						completed("module", module_lock_free)
+					finally:
+						self.module._lock.release()
 			worker = threading.Thread(target=lambda: results.update(update=api.check_updates({"force": True})))
 			goal = threading.Thread(target=set_goal)
 			settings = threading.Thread(target=set_settings)
@@ -164,20 +177,21 @@ class UpdateTests(unittest.TestCase):
 			with patch.object(self.module, "prefs", prefs), patch.object(bridge, "paths", SimpleNamespace(env_path=lambda: home / ".env", runs_dir=lambda: home)):
 				worker.start()
 				try:
-					self.assertTrue(entered.wait(1))
+					self.assertTrue(entered.wait(self.THREAD_COMPLETION_BOUND))
 					self.assertIsNotNone(load()["update_last_checked"])
 					goal.start()
 					settings.start()
 					probe.start()
-					self.assertTrue(goal_done.wait(1), "Goal waited for the update HTTP call")
-					self.assertTrue(settings_done.wait(1), "Settings waited for the update HTTP call")
-					self.assertTrue(module_lock_free.wait(1), "HTTP held the update module lock")
+					for name, done in (("goal", goal_done), ("settings", settings_done), ("module", module_lock_free)):
+						self.assertTrue(done.wait(self.THREAD_COMPLETION_BOUND), name + " did not finish while HTTP was blocked")
+						self.assertEqual(ordering[name], (True, False, False, True), name)
 				finally:
 					release.set()
 					for thread in (worker, goal, settings, probe):
 						if thread.ident:
-							thread.join(5)
+							thread.join(self.THREAD_COMPLETION_BOUND)
 				self.assertTrue(all(not thread.is_alive() for thread in (worker, goal, settings, probe)))
+				self.assertEqual(set(results), {"update", "goal", "settings"})
 				self.assertTrue(all(result["ok"] for result in results.values()), results)
 				state = load()
 				self.assertEqual(state["goals"], {"account-1": 1000})
@@ -186,31 +200,37 @@ class UpdateTests(unittest.TestCase):
 				self.assertEqual(self.module._cached["latest"], self.newer_version)
 
 	def test_request_releases_default_lock_and_observes_later_dismissal(self):
-		entered, release, probe_done = (threading.Event() for _ in range(3))
+		entered, release, request_exited, probe_done = (threading.Event() for _ in range(4))
 		response = self.get.return_value
 		def request(*args, **kwargs):
 			entered.set()
-			if not release.wait(3):
-				raise AssertionError("Default update request was not released")
-			return response
+			try:
+				if not release.wait(self.BLOCKED_REQUEST_GUARD):
+					raise AssertionError("Default update request was not released")
+				return response
+			finally:
+				request_exited.set()
 		self.get.side_effect = request
 		result = {}
+		ordering = []
 		worker = threading.Thread(target=lambda: result.update(self.module.check()))
 		def probe():
 			with self.module._lock:
 				self.p["update_dismissed_version"] = self.newer_version
+				ordering.append((entered.is_set(), release.is_set(), request_exited.is_set(), worker.is_alive()))
 				probe_done.set()
 		other = threading.Thread(target=probe)
 		worker.start()
 		try:
-			self.assertTrue(entered.wait(1))
+			self.assertTrue(entered.wait(self.THREAD_COMPLETION_BOUND))
 			other.start()
-			self.assertTrue(probe_done.wait(1))
+			self.assertTrue(probe_done.wait(self.THREAD_COMPLETION_BOUND))
+			self.assertEqual(ordering, [(True, False, False, True)])
 		finally:
 			release.set()
-			worker.join(4)
+			worker.join(self.THREAD_COMPLETION_BOUND)
 			if other.ident:
-				other.join(4)
+				other.join(self.THREAD_COMPLETION_BOUND)
 		self.assertFalse(worker.is_alive())
 		self.assertFalse(other.is_alive())
 		self.assertEqual(result["latest"], self.newer_version)
