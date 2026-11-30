@@ -43,6 +43,8 @@ class Driver:
 		self.scripts.append(script)
 		if script == referrals._READY:
 			return {"ready": True}
+		if script == referrals._FIGURES_READY:
+			return {"ready": True}
 		return self.raw
 
 
@@ -65,7 +67,7 @@ class ReferralReaderTests(unittest.TestCase):
 		state = referrals.read_referral_page(driver)
 		self.assertEqual(state, referrals.ReferralState(LINK, True))
 		self.assertEqual(driver.loads, [referrals.TARGET])
-		self.assertEqual(driver.scripts, [referrals._READY, referrals._SNAPSHOT])
+		self.assertEqual(driver.scripts, [referrals._READY, referrals._FIGURES_READY, referrals._SNAPSHOT])
 		self.assertIsNone(state.referrals)
 		self.assertIsNone(state.friends)
 		self.assertNotIn(LINK, repr(state))
@@ -115,7 +117,7 @@ class ReferralReaderTests(unittest.TestCase):
 			driver = Driver()
 			loggers = [logging.getLogger(name) for name in ("selenium.webdriver.remote.remote_connection", "urllib3.connectionpool")]
 			def extract(script):
-				if script == referrals._READY: return {"ready": True}
+				if script in (referrals._READY, referrals._FIGURES_READY): return {"ready": True}
 				for logger in loggers:
 					logger.debug("Private link: %s", LINK)
 				if failing:
@@ -136,7 +138,7 @@ class ReferralReaderTests(unittest.TestCase):
 	def test_location_changes_during_extraction_discard_private_link(self):
 		driver = Driver()
 		def extract(script):
-			if script == referrals._READY: return {"ready": True}
+			if script in (referrals._READY, referrals._FIGURES_READY): return {"ready": True}
 			driver.current_url = "https://login.live.com/"
 			return {"link": LINK}
 		driver.execute_script = extract
@@ -151,6 +153,8 @@ class ReferralReaderTests(unittest.TestCase):
 			if script == referrals._READY:
 				probes.append(clock.now)
 				return next(answers)
+			if script == referrals._FIGURES_READY:
+				return {"ready": True}
 			return {"link": LINK}
 		driver.execute_script = extract
 		with patch.object(referrals, "time", clock):
@@ -205,10 +209,10 @@ class ReferralReaderTests(unittest.TestCase):
 			connection._conn.request("GET", "synthetic", retries=10)
 		def extract(script):
 			budgets.append(connection._client_config.timeout.total)
-			return {"ready": True} if script == referrals._READY else {"link": LINK}
+			return {"ready": True} if script in (referrals._READY, referrals._FIGURES_READY) else {"link": LINK}
 		driver.get, driver.execute_script = get, extract
 		self.assertTrue(referrals.read_referral_page(driver).link_found)
-		self.assertEqual(budgets, [65, 2, 8])
+		self.assertEqual(budgets, [65, 2, 2, 8])
 		self.assertEqual(request.call_args.kwargs["retries"], False)
 		self.assertIs(connection._conn.request, request)
 		self.assertEqual(connection._client_config.timeout, "original")
@@ -246,7 +250,7 @@ class ReferralReaderTests(unittest.TestCase):
 	def test_single_snapshot_can_still_report_changed_readiness(self):
 		driver = Driver(raw={"error": "page_unknown", "reason": "no_main"})
 		self.assertEqual(referrals.read_referral_page(driver).reason, "no_main")
-		self.assertEqual(driver.scripts, [referrals._READY, referrals._SNAPSHOT])
+		self.assertEqual(driver.scripts, [referrals._READY, referrals._FIGURES_READY, referrals._SNAPSHOT])
 
 	def test_real_javascript_uses_copy_label_nearest_input_without_effects(self):
 		node = shutil.which("node")
@@ -275,7 +279,9 @@ process.stdout.write(JSON.stringify({result,effects}));
 			env = {key: value for key, value in os.environ.items() if key not in ("NODE_OPTIONS", "NODE_PATH")}
 			result = subprocess.run([node, "-e", wrapper], input=json.dumps(payload), text=True, encoding="utf-8", capture_output=True, timeout=8, env=env)
 			self.assertEqual(result.returncode, 0, result.stderr)
-			self.assertEqual(json.loads(result.stdout), {"result": expected, "effects": 0})
+			packet = json.loads(result.stdout)
+			self.assertIsInstance(packet["result"].pop("diagnostic"), dict)
+			self.assertEqual(packet, {"result": expected, "effects": 0})
 
 	def test_real_javascript_readiness_and_snapshot_report_each_page_unknown_branch(self):
 		node = shutil.which("node")
@@ -292,7 +298,10 @@ process.stdout.write(JSON.stringify(new Function(p.script)()));
 				result = subprocess.run([node, "-e", wrapper], input=json.dumps({"script": script, "branch": branch}), text=True, encoding="utf-8", capture_output=True, timeout=8,
 					env={key: value for key, value in os.environ.items() if key not in ("NODE_OPTIONS", "NODE_PATH")})
 				self.assertEqual(result.returncode, 0, "synthetic JavaScript failed")
-				self.assertEqual(json.loads(result.stdout), {"error": "page_unknown", "reason": branch})
+				packet = json.loads(result.stdout)
+				if script == referrals._SNAPSHOT:
+					self.assertIsInstance(packet.pop("diagnostic"), dict)
+				self.assertEqual(packet, {"error": "page_unknown", "reason": branch})
 
 
 class ReferralStoreTests(unittest.TestCase):

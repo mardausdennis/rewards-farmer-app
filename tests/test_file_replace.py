@@ -316,13 +316,14 @@ class FileReplaceTests(unittest.TestCase):
 					staged = Path(ready.read_text())
 					self.assertTrue(staged.exists())
 					self.assertFalse(file_replace._replacement_pending(self.target))
-					started = time.monotonic()
-					if operation == "read":
-						self.assertIn(read_file(self.target), ("old", "new"))
-					else:
-						replace_file(self.source, self.target)
-						self.assertEqual(self.target.read_text(), "new")
-					self.assertLess(time.monotonic() - started, 2)
+					# No retry or wait may depend on the dead owner's staged file.
+					with patch.object(file_replace, "_sleep", side_effect=AssertionError("Read waited for a dead writer")), \
+						patch.object(file_replace.time, "sleep", side_effect=AssertionError("Replace waited for a dead writer")):
+						if operation == "read":
+							self.assertIn(read_file(self.target), ("old", "new"))
+						else:
+							replace_file(self.source, self.target)
+							self.assertEqual(self.target.read_text(), "new")
 					stdout, stderr = process.communicate(timeout=5)
 					self.assertEqual(process.returncode, 0, stderr.decode(errors="replace"))
 				finally:
@@ -424,13 +425,20 @@ class FileReplaceTests(unittest.TestCase):
 		self.assertEqual(self.sleeps, [])
 
 	def test_default_absence_bound_is_independent_of_a_callers_frozen_clock(self):
-		from time import monotonic
-		started = monotonic()
-		with patch("file_replace.time.monotonic", return_value=0), patch("file_replace.time.sleep", side_effect=AssertionError("Caller sleep is not the I/O clock")):
+		# Exercise the default dependency selection with an independent I/O
+		# clock, without imposing an upper bound on scheduler return latency.
+		clock = [0.0]
+		sleeps = []
+		def io_sleep(seconds):
+			sleeps.append(seconds)
+			clock[0] += seconds
+		with patch("file_replace.time.monotonic", return_value=0), patch("file_replace.time.sleep", side_effect=AssertionError("Caller sleep is not the I/O clock")), \
+			patch.object(file_replace, "_monotonic", side_effect=lambda: clock[0]) as io_clock, patch.object(file_replace, "_sleep", side_effect=io_sleep):
 			with self.assertRaises(FileNotFoundError):
 				read_file(Path(self.temp.name) / "absent")
-		self.assertGreaterEqual(monotonic() - started, 0.1)
-		self.assertLess(monotonic() - started, 0.5)
+		self.assertGreater(io_clock.call_count, 1)
+		self.assertAlmostEqual(clock[0], 0.1)
+		self.assertAlmostEqual(sum(sleeps), 0.1)
 
 	def test_read_preserves_requested_newlines_encoding_and_decode_errors(self):
 		self.target.write_bytes(b"\xef\xbb\xbfA=one\r\nB=two\r\n")

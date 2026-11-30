@@ -33,6 +33,7 @@ logger = logging.getLogger(__name__)
 _STREAK_BYTES = 6144
 _streak_accounts = WeakKeyDictionary()
 _EMAIL = re.compile(r"[^\s<>\"'@]+@[^\s<>\"'@]+")
+_NAVIGATION_HOSTS = ("rewards", "login.live.com", "login.microsoftonline.com", "account.microsoft.com", "account.live.com", "other", "empty")
 _STREAK_SNAPSHOT = r"""
 const limit = arguments[0], started = performance.now();
 const clean = value => String(value || '').replace(/[^\s<>"'@]+@[^\s<>"'@]+/g, '[email]').replace(/\s+/g, ' ').trim();
@@ -232,25 +233,91 @@ class _PageStayedBlank(Exception):
 		self.code = code
 
 
-def _require_earn_page(driver, elements, timeout, *, navigate=True, navigation_attempts=2):
+def _navigation_host_class(host):
+	return "rewards" if host == "rewards.bing.com" else "empty" if not host else host if host in _NAVIGATION_HOSTS[1:5] else "other"
+
+
+def _navigation_record(raw):
+	"""No location, exception, page text or observed numeric value is persisted."""
+	def choice(value, allowed, fallback="unknown"):
+		return value if isinstance(value, str) and value in allowed else fallback
+	def number(value):
+		return value if type(value) is int and 0 <= value <= 2147483647 else None
+	def attempt(row):
+		row = row if isinstance(row, dict) else {}
+		return {"navigation": choice(row.get("navigation"), ("returned", "page_load_timeout", "error", "not_navigated")),
+			"navigation_ms": number(row.get("navigation_ms")), "readiness_ms": number(row.get("readiness_ms")),
+			"readiness": choice(row.get("readiness"), ("returned", "timeout", "error", "not_attempted")),
+			"readiness_checks": number(row.get("readiness_checks")),
+			"last_host_class": choice(row.get("last_host_class"), _NAVIGATION_HOSTS),
+			"last_earn_path": row.get("last_earn_path") if type(row.get("last_earn_path")) is bool else None}
+	rows = raw.get("attempts") if isinstance(raw.get("attempts"), list) else []
+	sample = raw.get("sample") if isinstance(raw.get("sample"), dict) else {}
+	return {"phase": choice(raw.get("phase"), ("before", "after")),
+		"section": choice(raw.get("section"), ("initial", "daily_set", "cards", "quests")),
+		"reader_attempt": raw.get("reader_attempt") if type(raw.get("reader_attempt")) is int and raw["reader_attempt"] in (1, 2) else None,
+		"reason": choice(raw.get("reason"), ("signed_out", "terms_of_use", "page_blank")),
+		"rule": choice(raw.get("rule"), ("non_rewards_host", "terms_path", "no_usable_earn_document")),
+		"host_class": choice(raw.get("host_class"), _NAVIGATION_HOSTS),
+		"decision_ms": number(raw.get("decision_ms")), "final_location_ms": number(raw.get("final_location_ms")),
+		"page_load_timeout": raw.get("page_load_timeout") is True,
+		"attempts": [attempt(row) for row in rows[:2]],
+		"sample_status": choice(raw.get("sample_status"), ("observed", "unavailable")),
+		"sampled_host_class": choice(sample.get("host_class"), _NAVIGATION_HOSTS),
+		"ready_state": "not_read",
+		"sample_ms": number(raw.get("sample_ms"))}
+
+
+def _capture_navigation_failure(driver, packet):
+	# Read only WebDriver location after the policy has decided. Failed/stale
+	# documents must never run a script, even for value-free diagnostics.
+	try:
+		if run_record.current() is None:
+			return
+		began = time.monotonic()
+		packet = {**packet, "sample_status": "unavailable"}
+		try:
+			from rewards_tasks import _balance_command_deadline
+			with _balance_command_deadline(driver, began + 1, time.monotonic):
+				host = urlsplit(driver.current_url or "").hostname or ""
+			packet["sample"] = {"host_class": _navigation_host_class(host)}
+			packet["sample_status"] = "observed"
+		except Exception:
+			pass
+		packet["sample_ms"] = max(0, round((time.monotonic() - began) * 1000))
+		run_record.emit("reader_navigation_diagnostic", **_navigation_record(packet))
+	except Exception:
+		pass
+
+
+def _require_earn_page(driver, elements, timeout, *, navigate=True, navigation_attempts=2,
+		diagnostic_phase="before", diagnostic_section="initial", reader_attempt=1):
 	# A blank SPA once lasted beyond 60s. A second navigation, not a longer
 	# wait on the same document, is the recovery the scheduled reader uses.
+	began, attempts = time.monotonic(), []
 	for _ in range(navigation_attempts if navigate else 1):
+		row = {"navigation": "returned" if navigate else "not_navigated", "readiness": "not_attempted", "readiness_checks": 0}
+		navigation_began = time.monotonic()
 		try:
 			if navigate:
 				driver.get(EARN_URL)
 		except TimeoutException:
 			# A page-load timeout can leave a usable DOM behind. Inspect it before
 			# discarding the attempt, and still retry if it never becomes usable.
-			pass
+			row["navigation"] = "page_load_timeout"
 		except Exception as exc:
 			# Other navigation failures can leave yesterday's document on screen.
 			# Its counters are not evidence that this attempted read succeeded.
 			logger.debug("Earn page navigation failed (%s)", type(exc).__name__)
+			row.update(navigation="error", navigation_ms=max(0, round((time.monotonic() - navigation_began) * 1000)))
+			attempts.append(row)
 			continue
+		row["navigation_ms"] = max(0, round((time.monotonic() - navigation_began) * 1000))
 
 		def ready():
+			row["readiness_checks"] += 1
 			host, path = _location(driver)
+			row.update(last_host_class=_navigation_host_class(host), last_earn_path=path.rstrip("/") == "/earn")
 			if host != "rewards.bing.com" or path.rstrip("/") != "/earn":
 				return None
 			try:
@@ -260,13 +327,19 @@ def _require_earn_page(driver, elements, timeout, *, navigate=True, navigation_a
 				# rendered cards/quests/streaks on the earn page are unreadable.
 				return page_structure.snapshot(driver)["rendered"]
 
+		readiness_began = time.monotonic()
 		try:
 			_wait_for(ready, timeout)
 			return
-		except Exception:
+		except Exception as exc:
+			row.update(readiness="timeout" if isinstance(exc, TimeoutException) else "error",
+				readiness_ms=max(0, round((time.monotonic() - readiness_began) * 1000)))
+			attempts.append(row)
 			continue
 
+	location_began = time.monotonic()
 	host, path = _location(driver)
+	location_ms = max(0, round((time.monotonic() - location_began) * 1000))
 	if any(marker in path.lower() for marker in ("terms", "tou", "consent")):
 		code = "terms_of_use"
 	elif host and host != "rewards.bing.com":
@@ -274,6 +347,11 @@ def _require_earn_page(driver, elements, timeout, *, navigate=True, navigation_a
 	else:
 		code = "page_blank"
 
+	_capture_navigation_failure(driver, {"phase": diagnostic_phase, "section": diagnostic_section, "reader_attempt": reader_attempt,
+		"reason": code, "rule": "terms_path" if code == "terms_of_use" else "non_rewards_host" if code == "signed_out" else "no_usable_earn_document",
+		"host_class": _navigation_host_class(host), "attempts": attempts, "final_location_ms": location_ms,
+		"decision_ms": max(0, round((time.monotonic() - began) * 1000)),
+		"page_load_timeout": any(row["navigation"] == "page_load_timeout" for row in attempts)})
 	# Never accept terms or navigate to an activity to get around a redirect.
 	raise _PageStayedBlank(code)
 
@@ -408,6 +486,7 @@ def _read_state_attempt(driver, elements, timeout, skip_cards, *, phase, observe
 	every open card counts, including cards a previous run could not complete.
 	"""
 	first_earn = True
+	sections = iter(("initial", "daily_set", "cards", "quests"))
 	def require_earn_page():
 		nonlocal first_earn
 		# A failed later navigation must not report an earlier document's facts.
@@ -415,7 +494,8 @@ def _read_state_attempt(driver, elements, timeout, skip_cards, *, phase, observe
 		# Normal section navigations remain unchanged. Recovery adds exactly
 		# one /earn navigation, then reads the same document after panel close.
 		_require_earn_page(driver, elements, timeout, navigate=not recovery or first_earn,
-			navigation_attempts=1 if recovery else 2)
+			navigation_attempts=1 if recovery else 2, diagnostic_phase=phase,
+			diagnostic_section=next(sections), reader_attempt=2 if recovery else 1)
 		first_earn = False
 
 	def observe_earn_page():

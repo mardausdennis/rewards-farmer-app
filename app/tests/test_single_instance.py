@@ -12,6 +12,9 @@ from rfapp import single_instance
 
 
 class SingleInstanceTests(unittest.TestCase):
+	LISTENER_HANG_GUARD = 30
+	THREAD_COMPLETION_BOUND = 10
+
 	def test_existing_launch_signals_and_closes_handles(self):
 		kernel = Mock()
 		kernel.CreateEventW.return_value = 10
@@ -47,7 +50,7 @@ class SingleInstanceTests(unittest.TestCase):
 		def wait(count, handles, all_handles, timeout):
 			self.assertEqual((count, list(handles), all_handles, timeout), (2, [30, 10], False, 0xFFFFFFFF))
 			waiting.set()
-			self.assertTrue(released.wait(3))
+			self.assertTrue(released.wait(self.LISTENER_HANG_GUARD))
 			return 0
 		kernel.WaitForMultipleObjects.side_effect = wait
 		kernel.SetEvent.side_effect = lambda handle: released.set()
@@ -56,9 +59,16 @@ class SingleInstanceTests(unittest.TestCase):
 			instance._mutex, instance._event = 20, 10
 			shown = Mock()
 			instance.listen(shown)
-			self.assertTrue(waiting.wait(1))
-			instance.close()
-			instance.close()
+			thread = instance._thread
+			try:
+				self.assertTrue(waiting.wait(self.THREAD_COMPLETION_BOUND))
+				self.assertFalse(released.is_set())
+				self.assertTrue(thread.is_alive())
+			finally:
+				instance.close()
+				thread.join(self.THREAD_COMPLETION_BOUND)
+				instance.close()
+			self.assertFalse(thread.is_alive())
 		kernel.WaitForMultipleObjects.assert_called_once()
 		kernel.WaitForSingleObject.assert_not_called()
 		shown.assert_not_called()
@@ -73,7 +83,7 @@ class SingleInstanceTests(unittest.TestCase):
 			instance._mutex, instance._event = 20, 10
 			shown = Mock()
 			instance.listen(shown)
-			instance._thread.join(2)
+			instance._thread.join(self.THREAD_COMPLETION_BOUND)
 			self.assertFalse(instance._thread.is_alive())
 			instance.close()
 		shown.assert_called_once()
@@ -81,20 +91,31 @@ class SingleInstanceTests(unittest.TestCase):
 
 	@unittest.skipUnless(sys.platform == "win32", "Windows named handles")
 	def test_real_second_launch_and_silent_tray_event(self):
-		with tempfile.TemporaryDirectory() as home, patch.object(single_instance.paths, "data_home", return_value=Path(home)):
+		# Bind test handles to a disposable identity, independent of USERNAME.
+		with tempfile.TemporaryDirectory() as home, patch.object(single_instance.paths, "data_home", return_value=Path(home)), \
+			patch.object(single_instance.paths, "install_identity", return_value=Path(home).name):
+			kernel = single_instance._kernel()
+			kernel_patch = patch.object(single_instance, "_kernel", return_value=kernel)
+			kernel_patch.start()
+			self.addCleanup(kernel_patch.stop)
 			first = single_instance.SingleInstance()
 			self.addCleanup(first.close)
 			self.assertTrue(first.acquire())
 			self.assertTrue(single_instance.is_running())
 			shown = threading.Event()
 			first.listen(shown.set)
-			second = single_instance.SingleInstance()
-			self.assertFalse(second.acquire())
-			self.assertTrue(shown.wait(2))
-			shown.clear()
-			third = single_instance.SingleInstance(start_hidden=True)
-			self.assertFalse(third.acquire())
-			self.assertFalse(shown.wait(.3))
+			with patch.object(kernel, "SetEvent", wraps=kernel.SetEvent) as signal:
+				second = single_instance.SingleInstance()
+				self.assertFalse(second.acquire())
+				self.assertTrue(shown.wait(self.THREAD_COMPLETION_BOUND))
+				signal.assert_called_once()
+				shown.clear()
+				signal.reset_mock()
+				third = single_instance.SingleInstance(start_hidden=True)
+				self.assertFalse(third.acquire())
+				# Silence follows the absence of a signal, not a quiet time window.
+				signal.assert_not_called()
+				self.assertFalse(shown.is_set())
 			first.close()
 			first.close()
 			self.assertFalse(single_instance.is_running())

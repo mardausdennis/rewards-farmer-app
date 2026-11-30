@@ -220,6 +220,29 @@ class RunReductionTests(unittest.TestCase):
 		self.assertEqual(detail["result"], "unknown")
 		self.assertEqual(detail["accounts"], [])
 
+	def test_referral_diagnostic_v1_does_not_change_history_or_live_snapshots(self):
+		import referrals
+		for fixture, active in (("multi", False), ("interrupted", True)):
+			with self.subTest(active=active):
+				run_id = self.fixture(fixture)
+				self.active.return_value = run_id if active else None
+				path = self.directory / (run_id + ".jsonl")
+				before = runs.load_run(run_id, {}, "profiles")
+				history = runs.history(labels={}, user_data_dir="profiles")
+				pushes = []
+				tail = runs.LiveTail(lambda topic, data: pushes.append((topic, data)), {}, "profiles")
+				tail.poll()
+				pushes.clear()
+				diagnostic = referrals._diagnostic_record({"copy_ready_ms": 500, "snapshot_ms": 1520, "figures_wait_ms": 1000, "figures_block_seen": True,
+					"location_class": "referral", "root_found": True}, referrals.ReferralState())
+				run_record.append_event(str(path), "referral_figures_diagnostic", run_id, account="default", **diagnostic)
+				self.assertEqual(run_record.read_events(str(path))[-1]["v"], 1)
+				self.assertEqual(runs.load_run(run_id, {}, "profiles"), before)
+				self.assertEqual(runs.history(labels={}, user_data_dir="profiles"), history)
+				tail.poll()
+				self.assertEqual(pushes, [])
+				self.assertNotIn("referral_figures_diagnostic", runs._EVENT_TYPES)
+
 	def test_no_after_uses_last_known_task_measurement(self):
 		run_id = self.fixture("multi")
 		path = self.directory / (run_id + ".jsonl")

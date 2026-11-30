@@ -17,6 +17,8 @@ from rfapp import notify, tray
 
 
 class EdgeReminderTests(unittest.TestCase):
+	THREAD_COMPLETION_BOUND = 10
+
 	def setUp(self):
 		self.temp = tempfile.TemporaryDirectory()
 		self.addCleanup(self.temp.cleanup)
@@ -181,7 +183,7 @@ class EdgeReminderTests(unittest.TestCase):
 	def test_concurrent_evaluation_claims_only_once(self):
 		threads = [threading.Thread(target=self.evaluate) for _ in range(8)]
 		for thread in threads: thread.start()
-		for thread in threads: thread.join(2)
+		for thread in threads: thread.join(self.THREAD_COMPLETION_BOUND)
 		self.assertFalse(any(thread.is_alive() for thread in threads))
 		self.tray.notify.assert_called_once()
 

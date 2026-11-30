@@ -1,2 +1,2 @@
-__version__ = "0.3.11"
+__version__ = "0.3.13"
 APP_NAME = "Rewards Farmer"

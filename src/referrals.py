@@ -92,6 +92,11 @@ const buttons = [...root.querySelectorAll('button,[role="button"]')].filter(n =>
 if (buttons.length !== 1) return {error:buttons.length ? 'link_ambiguous' : 'page_unknown',reason:buttons.length ? 'copy_button_ambiguous' : 'no_copy_button'};
 """
 _READY = _PAGE_CHECK + "return {ready:true};"
+_FIGURES_READY = _PAGE_CHECK + r"""
+const visible=n=>!n.hidden && n.getAttribute('aria-hidden')!=='true' && (!n.closest || !n.closest('[aria-hidden="true"],[hidden]')) && (!n.getClientRects || n.getClientRects().length>0);
+const headings=[...root.querySelectorAll('h2,h3,[role="heading"]')];
+return {ready:['your referrals','your friends'].every(label=>headings.some(h=>visible(h)&&norm(h.textContent)===label))};
+"""
 _FIGURES = r"""
 // Only exact label/value relationships are observations. Never return a
 // person's row, count DOM entries or infer a zero from an empty section.
@@ -101,6 +106,8 @@ function referralFigures() {
   const aliases=Object.entries(labels).flatMap(([code,words])=>words.map(word=>({code,word})));
   const visible=n=>!n.hidden && n.getAttribute('aria-hidden')!=='true' && (!n.closest || !n.closest('[aria-hidden="true"],[hidden]')) && (!n.getClientRects || n.getClientRects().length>0);
   const nodes=[...root.querySelectorAll('h2,h3,p,span,div,dt,dd,[aria-label]')];
+  const diag=typeof diagnostic==='object'?diagnostic:null;
+  if(diag) diag.node_limit_exceeded=nodes.length>1600;
   if(nodes.length>1600) return {};
   const headings=[...root.querySelectorAll('h2,h3,[role="heading"]')];
   const sectionNames=['your referrals','your friends'];
@@ -126,6 +133,53 @@ function referralFigures() {
     const value=code==='referral_status'?({pending:'pending',completed:'completed',mixed:'mixed'}[norm(text)]??null):numeric(text.trim());
     if(value===null) return;
     (seen[code]??=new Set()).add(value);
+  }
+  // Observe exclusion branches separately. These flags never admit a value
+  // into output, and hidden labels remain rejected by the original loop.
+  if(diag) try{
+    diag.headings=Object.fromEntries(sectionNames.map((label,index)=>{
+      const matched=headings.filter(h=>norm(h.textContent)===label);
+      return [index?'friends':'referrals',{present:matched.length>0,visible:matched.some(visible)}];
+    }));
+    diag.summary=Object.fromEntries(['referrals','earned_points','pending_points'].map(code=>[code,{present:false,visible:false,next_p_visible:false,numeric:false}]));
+    diag.rejected={visibility:0,area:0,parse:0};
+    for(const node of nodes){
+      const aria=node.getAttribute('aria-label');
+      const text=String(aria||node.textContent||'').replace(/\s+/g,' ').trim();
+      if(text.length>128) continue;
+      const normalized=norm(text),next=node.nextElementSibling;
+      const summaryCode=({referrals:'referrals','earned points':'earned_points','pending points':'pending_points'})[normalized];
+      if(summaryCode&&node.tagName==='P'){
+        const flags=diag.summary[summaryCode],nextVisible=Boolean(next&&next.tagName==='P'&&visible(next));
+        flags.present=true;
+        flags.visible ||= visible(node);
+        flags.next_p_visible ||= nextVisible;
+        flags.numeric ||= nextVisible&&numeric(String(next.textContent||'').replace(/\s+/g,' ').trim())!==null;
+      }
+      const matched=aliases.filter(({word})=>normalized===word||new RegExp('^'+word+'\\s*:?\\s+(.+)$').test(normalized));
+      if(!matched.length) continue;
+      if(!visible(node)){diag.rejected.visibility++;continue;}
+      const summary=referralSummary&&summaryCode&&node.tagName==='P';
+      const eligible=matched.filter(({word})=>inArea(node)||(aria&&(word.includes('referral')||word.includes('joined'))));
+      if(!summary&&!eligible.length){
+        diag.rejected.area++;continue;
+      }
+      const candidates=summary?[{code:summaryCode,word:normalized}]:eligible;
+      let hidden=false;
+      const parsed=candidates.some(({code,word})=>{
+        let candidate;
+        if(summary||normalized===word){
+          if(next&&!visible(next)){hidden=true;return false;}
+          if(!next||(summary?next.tagName!=='P':/^H[1-6]$/.test(next.tagName))) return false;
+          candidate=String(next.textContent||'').replace(/\s+/g,' ').trim();
+        }else candidate=normalized.match(new RegExp('^'+word+'\\s*:?\\s+(.+)$'))[1];
+        return code==='referral_status'?['pending','completed','mixed'].includes(norm(candidate)):numeric(candidate)!==null;
+      });
+      if(!parsed) diag.rejected[hidden?'visibility':'parse']++;
+    }
+  }catch(_){
+    diag.headings=diag.summary=diag.rejected=null;
+    diag.capture_failed=true;
   }
   for(const node of nodes){
     if(!visible(node)) continue;
@@ -160,7 +214,10 @@ function referralFigures() {
 }
 const figures=referralFigures();
 """
-_SNAPSHOT = _PAGE_CHECK + _FIGURES + r"""
+_SNAPSHOT = r"""
+const diagnostic={root_found:Boolean(document.querySelector('#main')||document.querySelector('main')||document.querySelector('[role="main"]')),node_limit_exceeded:null,capture_failed:false};
+const snapshot=(()=>{
+""" + _PAGE_CHECK + _FIGURES + r"""
 const [copy] = buttons;
 let parent = copy.parentElement;
 for (let depth=0; parent && depth<6 && root.contains(parent); depth++, parent=parent.parentElement) {
@@ -172,6 +229,8 @@ for (let depth=0; parent && depth<6 && root.contains(parent); depth++, parent=pa
   if (parent === root) break;
 }
 return {error:'link_missing',reason:'input_missing',figures};
+})();
+return {...snapshot,diagnostic};
 """
 
 
@@ -191,8 +250,44 @@ def _private_transport():
 
 def read_referral_page(driver) -> ReferralState:
 	"""One navigation, no clicks; figures require explicit labels, not row counts."""
-	with _private_transport():
-		return _read_page(driver)
+	diagnostic = {"location_class": "unavailable"}
+	state = ReferralState(unreadable="read_failed", reason="read_failed")
+	try:
+		with _private_transport():
+			state = _read_page(driver, diagnostic)
+		return state
+	finally:
+		# Keep the normal reader result even if diagnostic persistence fails.
+		try:
+			run_record.emit("referral_figures_diagnostic", **_diagnostic_record(diagnostic, state))
+		except Exception:
+			pass
+
+
+def _diagnostic_record(observed, state):
+	"""Project an untrusted driver packet to fixed codes, booleans and counts."""
+	def count(value, maximum):
+		return value if type(value) is int and 0 <= value <= maximum else None
+	def flags(raw, codes, names):
+		raw = raw if isinstance(raw, dict) else {}
+		return {code: {name: row.get(name) if type(row.get(name)) is bool else None for name in names}
+			for code in codes for row in [raw.get(code) if isinstance(raw.get(code), dict) else {}]}
+	raw = observed.get("snapshot")
+	raw = raw if isinstance(raw, dict) else {}
+	rejected = raw.get("rejected") if isinstance(raw.get("rejected"), dict) else {}
+	figures = _figures({key: getattr(state, key, None) for key in FIGURE_FIELDS}) if state.unreadable in (None, "link_missing") else {}
+	return {"copy_ready_ms": count(observed.get("copy_ready_ms"), 2147483647),
+		"snapshot_ms": count(observed.get("snapshot_ms"), 2147483647),
+		"figures_wait_ms": count(observed.get("figures_wait_ms"), 2147483647),
+		"figures_block_seen": observed.get("figures_block_seen") is True,
+		"root_found": raw.get("root_found") if type(raw.get("root_found")) is bool else observed.get("root_found") if type(observed.get("root_found")) is bool else None,
+		"location_class": observed.get("location_class") if observed.get("location_class") in ("referral", "signed_out", "other", "unavailable") else "unavailable",
+		"node_limit_exceeded": raw.get("node_limit_exceeded") if type(raw.get("node_limit_exceeded")) is bool else None,
+		"capture_failed": raw.get("capture_failed") if type(raw.get("capture_failed")) is bool else None,
+		"headings": flags(raw.get("headings"), ("referrals", "friends"), ("present", "visible")),
+		"summary": flags(raw.get("summary"), ("referrals", "earned_points", "pending_points"), ("present", "visible", "next_p_visible", "numeric")),
+		"rejected": {name: count(rejected.get(name), 1600) for name in ("visibility", "area", "parse")},
+		"figures_state": "read" if figures else "unknown"}
 
 
 @contextmanager
@@ -228,8 +323,7 @@ def _page_failure(raw):
 		reason=reason if isinstance(reason, str) and reason in REASON_CODES else None)
 
 
-def _wait_ready(driver):
-	deadline = time.monotonic() + READY_TIMEOUT
+def _wait_ready(driver, diagnostic, deadline):
 	failure = ReferralState(unreadable="page_unknown", reason="not_complete")
 	# At most 61 probes including the initial one; no unbounded fake-clock loop.
 	for attempt in range(int(READY_TIMEOUT / POLL_INTERVAL) + 1):
@@ -239,8 +333,15 @@ def _wait_ready(driver):
 		with _command_timeout(driver, min(2, remaining)):
 			raw = driver.execute_script(_READY)
 		if isinstance(raw, dict) and raw.get("ready") is True and not raw.get("error"):
-			return None if time.monotonic() <= deadline else failure
+			at = time.monotonic()
+			diagnostic["root_found"] = True
+			if at <= deadline:
+				diagnostic["copy_ready_ms"] = max(0, round((at - diagnostic["started"]) * 1000))
+				return None
+			return failure
 		failure = _page_failure(raw)
+		if failure.reason in ("no_main", "not_complete", "no_copy_button", "copy_button_ambiguous"):
+			diagnostic["root_found"] = failure.reason != "no_main"
 		if failure.unreadable in ("signed_out", "challenge") or failure.reason in ("too_many_controls", "invalid_snapshot"):
 			return failure
 		remaining = deadline - time.monotonic()
@@ -250,21 +351,68 @@ def _wait_ready(driver):
 	return failure
 
 
-def _read_page(driver):
+def _wait_figures(driver, diagnostic, deadline):
+	"""Share copy readiness's deadline; a missing summary never loses the link."""
+	began = time.monotonic()
+	diagnostic["figures_block_seen"] = False
+	try:
+		for _ in range(int(READY_TIMEOUT / POLL_INTERVAL) + 1):
+			remaining = deadline - time.monotonic()
+			if remaining <= 0:
+				return None
+			with _command_timeout(driver, min(2, remaining)):
+				location = driver.current_url
+				if not _allowed_page(location):
+					diagnostic["location_class"] = "signed_out" if _location_error(location) == "signed_out" else "other"
+					return ReferralState(unreadable=_location_error(location), reason="location")
+				remaining = deadline - time.monotonic()
+				if remaining <= 0:
+					return None
+				with _command_timeout(driver, min(2, remaining)):
+					raw = driver.execute_script(_FIGURES_READY)
+			if isinstance(raw, dict) and raw.get("ready") is True and not raw.get("error"):
+				diagnostic["figures_block_seen"] = time.monotonic() <= deadline
+				return None
+			failure = _page_failure(raw)
+			if failure.unreadable in ("signed_out", "challenge"):
+				return failure
+			remaining = deadline - time.monotonic()
+			if remaining <= 0:
+				return None
+			time.sleep(min(POLL_INTERVAL, remaining))
+		return None
+	except Exception:
+		# This extra readiness observation cannot invalidate an otherwise usable
+		# link. The final snapshot still performs the original page/gate checks.
+		return None
+	finally:
+		diagnostic["figures_wait_ms"] = max(0, round((time.monotonic() - began) * 1000))
+
+
+def _read_page(driver, diagnostic):
 	try:
 		with _command_timeout(driver, 65):
+			diagnostic["started"] = time.monotonic()
 			driver.get(TARGET)
 		with _command_timeout(driver, 2):
 			location = driver.current_url
+		diagnostic["location_class"] = "referral" if _allowed_page(location) else "signed_out" if _location_error(location) == "signed_out" else "other"
 		if not _allowed_page(location):
 			return ReferralState(unreadable=_location_error(location), reason="location")
-		failure = _wait_ready(driver)
+		deadline = time.monotonic() + READY_TIMEOUT
+		failure = _wait_ready(driver, diagnostic, deadline)
+		if failure is not None:
+			return failure
+		failure = _wait_figures(driver, diagnostic, deadline)
 		if failure is not None:
 			return failure
 		with _command_timeout(driver, 8):
 			raw = driver.execute_script(_SNAPSHOT)
+		diagnostic["snapshot_ms"] = max(0, round((time.monotonic() - diagnostic["started"]) * 1000))
+		diagnostic["snapshot"] = raw.get("diagnostic") if isinstance(raw, dict) else None
 		with _command_timeout(driver, 2):
 			location = driver.current_url
+		diagnostic["location_class"] = "referral" if _allowed_page(location) else "signed_out" if _location_error(location) == "signed_out" else "other"
 		if not _allowed_page(location):
 			return ReferralState(unreadable=_location_error(location), reason="location")
 		if not isinstance(raw, dict):

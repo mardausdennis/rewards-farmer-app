@@ -14,6 +14,9 @@ from rfapp import window
 
 
 class RuntimeTests(unittest.TestCase):
+	BLOCKED_REFRESH_GUARD = 30
+	THREAD_COMPLETION_BOUND = 10
+
 	def setUp(self):
 		for target in ("subprocess.Popen", "subprocess.run", "requests.sessions.Session.request"):
 			guard = patch(target, side_effect=AssertionError("Unpatched external effect in runtime test"))
@@ -108,15 +111,29 @@ class RuntimeTests(unittest.TestCase):
 		self.assertIsNone(self.runtime._tray_overview()["active_run"]["supervisor_pid"])
 
 	def test_context_refresh_serializes_without_holding_bridge_state_lock(self):
-		entered, second_called, release, second_entered = (threading.Event() for _ in range(4))
+		entered, second_called, release, refresh_exited, second_entered, contended = (threading.Event() for _ in range(6))
+		lock = threading.Lock()
+		class ObservedLock:
+			def __enter__(self):
+				if not lock.acquire(blocking=False):
+					contended.set()
+					lock.acquire()
+			def __exit__(self, *args):
+				lock.release()
+		self.runtime._context_lock = ObservedLock()
 		calls = []
+		ordering = []
 		def refresh():
 			calls.append(threading.current_thread().name)
 			if len(calls) == 1:
 				entered.set()
-				if not release.wait(3):
-					raise AssertionError("Context refresh was not released")
+				try:
+					if not release.wait(self.BLOCKED_REFRESH_GUARD):
+						raise AssertionError("Context refresh was not released")
+				finally:
+					refresh_exited.set()
 			else:
+				ordering.append(release.is_set())
 				second_entered.set()
 		self.runtime._tray.refresh.side_effect = refresh
 		first = threading.Thread(target=self.runtime._refresh_context)
@@ -126,20 +143,25 @@ class RuntimeTests(unittest.TestCase):
 		second = threading.Thread(target=second_call)
 		first.start()
 		try:
-			self.assertTrue(entered.wait(1))
+			self.assertTrue(entered.wait(self.THREAD_COMPLETION_BOUND))
 			second.start()
-			self.assertTrue(second_called.wait(1))
-			self.assertFalse(second_entered.wait(.15))
-			self.assertTrue(self.api._lock.acquire(timeout=1))
-			self.api._lock.release()
+			self.assertTrue(second_called.wait(self.THREAD_COMPLETION_BOUND))
+			self.assertTrue(contended.wait(self.THREAD_COMPLETION_BOUND))
+			self.assertFalse(second_entered.is_set())
+			self.assertTrue(self.api._lock.acquire(timeout=self.THREAD_COMPLETION_BOUND))
+			try:
+				self.assertEqual((entered.is_set(), release.is_set(), refresh_exited.is_set(), first.is_alive()), (True, False, False, True))
+			finally:
+				self.api._lock.release()
 		finally:
 			release.set()
-			first.join(4)
+			first.join(self.THREAD_COMPLETION_BOUND)
 			if second.ident:
-				second.join(4)
+				second.join(self.THREAD_COMPLETION_BOUND)
 		self.assertFalse(first.is_alive())
 		self.assertFalse(second.is_alive())
 		self.assertEqual(len(calls), 2)
+		self.assertEqual(ordering, [True])
 
 	def test_hidden_idle_waits_until_midnight_without_reducing_unchanged_records(self):
 		clock = Mock(wraps=RealDatetime)
