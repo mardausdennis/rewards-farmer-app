@@ -34,12 +34,6 @@ _STREAK_BYTES = 6144
 _streak_accounts = WeakKeyDictionary()
 _EMAIL = re.compile(r"[^\s<>\"'@]+@[^\s<>\"'@]+")
 _NAVIGATION_HOSTS = ("rewards", "login.live.com", "login.microsoftonline.com", "account.microsoft.com", "account.live.com", "other", "empty")
-_NAVIGATION_SNAPSHOT = r"""
-const host=location.hostname;
-return {host_class:host==='rewards.bing.com'?'rewards':!host?'empty':
- ['login.live.com','login.microsoftonline.com','account.microsoft.com','account.live.com'].includes(host)?host:'other',
- ready_state:['loading','interactive','complete'].includes(document.readyState)?document.readyState:'unknown'};
-"""
 _STREAK_SNAPSHOT = r"""
 const limit = arguments[0], started = performance.now();
 const clean = value => String(value || '').replace(/[^\s<>"'@]+@[^\s<>"'@]+/g, '[email]').replace(/\s+/g, ' ').trim();
@@ -270,13 +264,13 @@ def _navigation_record(raw):
 		"attempts": [attempt(row) for row in rows[:2]],
 		"sample_status": choice(raw.get("sample_status"), ("observed", "unavailable")),
 		"sampled_host_class": choice(sample.get("host_class"), _NAVIGATION_HOSTS),
-		"ready_state": choice(sample.get("ready_state"), ("loading", "interactive", "complete")),
+		"ready_state": "not_read",
 		"sample_ms": number(raw.get("sample_ms"))}
 
 
 def _capture_navigation_failure(driver, packet):
-	# Sample only after the policy has decided. This observation cannot
-	# reclassify a redirect that changes again while the command is returning.
+	# Read only WebDriver location after the policy has decided. Failed/stale
+	# documents must never run a script, even for value-free diagnostics.
 	try:
 		if run_record.current() is None:
 			return
@@ -285,8 +279,9 @@ def _capture_navigation_failure(driver, packet):
 		try:
 			from rewards_tasks import _balance_command_deadline
 			with _balance_command_deadline(driver, began + 1, time.monotonic):
-				packet["sample"] = driver.execute_script(_NAVIGATION_SNAPSHOT)
-			packet["sample_status"] = "observed" if isinstance(packet["sample"], dict) else "unavailable"
+				host = urlsplit(driver.current_url or "").hostname or ""
+			packet["sample"] = {"host_class": _navigation_host_class(host)}
+			packet["sample_status"] = "observed"
 		except Exception:
 			pass
 		packet["sample_ms"] = max(0, round((time.monotonic() - began) * 1000))

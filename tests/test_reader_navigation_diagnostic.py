@@ -1,9 +1,6 @@
 """Synthetic failure attribution, without authentication-policy changes."""
 import json
-import os
 from pathlib import Path
-import shutil
-import subprocess
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -35,9 +32,17 @@ class Clock:
 class NavigationDriver:
 	def __init__(self, clock, host="login.live.com", *, navigation="returned", navigation_seconds=0):
 		self.clock, self.navigation, self.navigation_seconds = clock, navigation, navigation_seconds
-		self.current_url = "https://" + host + "/login?private=" + PRIVATE[0]
+		self._current_url = "https://" + host + "/login?private=" + PRIVATE[0]
+		self.location_error = None
 		self.loads, self.scripts = [], []
-		self.sample = {"host_class": host, "ready_state": "interactive", "text": PRIVATE[1], "balance": 987654321}
+	@property
+	def current_url(self):
+		if self.location_error is not None:
+			raise self.location_error
+		return self._current_url
+	@current_url.setter
+	def current_url(self, value):
+		self._current_url = value
 	def get(self, url):
 		self.loads.append(url)
 		self.clock.now += self.navigation_seconds
@@ -47,8 +52,6 @@ class NavigationDriver:
 			raise WebDriverException(PRIVATE[0])
 	def execute_script(self, script):
 		self.scripts.append(script)
-		if script == rewards_state._NAVIGATION_SNAPSHOT:
-			return self.sample
 		raise AssertionError("Unrequested document inspection")
 
 
@@ -61,6 +64,8 @@ class ReaderNavigationDiagnosticTests(unittest.TestCase):
 		emit.assert_called_once()
 		self.assertEqual(emit.call_args.args, ("reader_navigation_diagnostic",))
 		packet = emit.call_args.kwargs
+		self.assertEqual(driver.scripts, [])
+		self.assertEqual(packet["ready_state"], "not_read")
 		for marker in PRIVATE:
 			self.assertNotIn(marker, json.dumps(packet))
 		return caught.exception.code, packet
@@ -73,12 +78,12 @@ class ReaderNavigationDiagnosticTests(unittest.TestCase):
 		self.assertEqual(clock.now, 60)
 		self.assertEqual(clock.sleeps, [2] * 30)
 		self.assertEqual(driver.loads, [rewards_state.EARN_URL] * 2)
-		self.assertEqual(driver.scripts, [rewards_state._NAVIGATION_SNAPSHOT])
+		self.assertEqual(driver.scripts, [])
 		self.assertEqual((packet["rule"], packet["host_class"], packet["decision_ms"]), ("non_rewards_host", "login.live.com", 60000))
 		self.assertIs(packet["page_load_timeout"], False)
 		self.assertEqual([row["readiness_ms"] for row in packet["attempts"]], [30000, 30000])
 		self.assertEqual([row["readiness_checks"] for row in packet["attempts"]], [16, 16])
-		self.assertEqual(packet["ready_state"], "interactive")
+		self.assertEqual(packet["ready_state"], "not_read")
 
 	def test_page_load_timeout_is_separate_from_readiness_time_and_does_not_add_retry(self):
 		clock = Clock()
@@ -125,8 +130,12 @@ class ReaderNavigationDiagnosticTests(unittest.TestCase):
 	def test_changed_sample_host_never_reclassifies_the_decision(self):
 		clock = Clock()
 		driver = NavigationDriver(clock)
-		driver.sample = {"host_class": "rewards", "ready_state": "complete"}
-		code, packet = self.observe_failure(driver, clock, timeout=0)
+		capture = rewards_state._capture_navigation_failure
+		def redirected_before_sample(driver, packet):
+			driver.current_url = rewards_state.EARN_URL + "?private=" + PRIVATE[0]
+			return capture(driver, packet)
+		with patch.object(rewards_state, "_capture_navigation_failure", side_effect=redirected_before_sample):
+			code, packet = self.observe_failure(driver, clock, timeout=0)
 		self.assertEqual(code, "signed_out")
 		self.assertEqual(packet["host_class"], "login.live.com")
 		self.assertEqual(packet["sampled_host_class"], "rewards")
@@ -174,17 +183,22 @@ class ReaderNavigationDiagnosticTests(unittest.TestCase):
 		self.assertIsNone(packet["reader_attempt"])
 		self.assertIs(packet["page_load_timeout"], False)
 		self.assertEqual(packet["host_class"], "unknown")
-		self.assertEqual(packet["ready_state"], "unknown")
+		self.assertEqual(packet["ready_state"], "not_read")
 		for marker in PRIVATE:
 			self.assertNotIn(marker, json.dumps(packet))
 
 	def test_diagnostic_transport_timeout_and_persistence_error_keep_same_failure(self):
 		clock = Clock()
 		driver = NavigationDriver(clock)
-		driver.execute_script = lambda _: (_ for _ in ()).throw(TimeoutException(PRIVATE[0]))
-		code, packet = self.observe_failure(driver, clock, timeout=0)
+		capture = rewards_state._capture_navigation_failure
+		def unavailable_metadata(driver, packet):
+			driver.location_error = TimeoutException(PRIVATE[0])
+			return capture(driver, packet)
+		with patch.object(rewards_state, "_capture_navigation_failure", side_effect=unavailable_metadata):
+			code, packet = self.observe_failure(driver, clock, timeout=0)
 		self.assertEqual(code, "signed_out")
-		self.assertEqual((packet["sample_status"], packet["ready_state"]), ("unavailable", "unknown"))
+		self.assertEqual((packet["sample_status"], packet["ready_state"]), ("unavailable", "not_read"))
+		driver.location_error = None
 		with patch.object(run_record, "current", return_value=object()), patch.object(run_record, "emit", side_effect=RuntimeError(PRIVATE[0])):
 			with self.assertRaises(rewards_state._PageStayedBlank) as caught:
 				rewards_state._require_earn_page(driver, SimpleNamespace(), 0)
@@ -192,20 +206,24 @@ class ReaderNavigationDiagnosticTests(unittest.TestCase):
 
 	def test_diagnostic_command_has_one_second_deadline_and_restores_transport(self):
 		clock = Clock()
-		driver = NavigationDriver(clock)
 		observed = []
 		config = SimpleNamespace(timeout=45)
 		connection = SimpleNamespace(request=lambda *args, **kwargs: None)
 		def execute(*args):
 			observed.append(config.timeout.total)
-			return driver.sample
+			return "https://login.live.com/?private=" + PRIVATE[0]
 		executor = SimpleNamespace(_client_config=config, _conn=connection, execute=execute)
+		class MetadataDriver(NavigationDriver):
+			@property
+			def current_url(self):
+				return executor.execute("getCurrentUrl")
+		driver = MetadataDriver(clock)
 		driver.command_executor = executor
-		driver.execute_script = lambda script: executor.execute(script)
 		# The existing transport limiter calls its supplied clock, so the same
 		# injected clock covers setup, command and restoration without sleeping.
-		code, packet = self.observe_failure(driver, clock, timeout=0)
-		self.assertEqual(code, "signed_out")
+		with patch.object(rewards_state, "time", clock), patch.object(run_record, "current", return_value=object()), patch.object(run_record, "emit") as emit:
+			rewards_state._capture_navigation_failure(driver, {})
+		packet = emit.call_args.kwargs
 		self.assertEqual(len(observed), 1)
 		self.assertGreater(observed[0], 0)
 		self.assertLessEqual(observed[0], 1)
@@ -213,6 +231,9 @@ class ReaderNavigationDiagnosticTests(unittest.TestCase):
 		self.assertIs(executor.execute, execute)
 		self.assertFalse(hasattr(executor, "_balance_deadline"))
 		self.assertEqual(packet["sample_status"], "observed")
+		self.assertEqual(packet["sampled_host_class"], "login.live.com")
+		self.assertEqual(packet["ready_state"], "not_read")
+		self.assertEqual(driver.scripts, [])
 
 	def test_real_record_failure_has_rule_timing_and_unavailable_structure_without_private_fields(self):
 		clock = Clock()
@@ -227,7 +248,7 @@ class ReaderNavigationDiagnosticTests(unittest.TestCase):
 				run_record.close_run("skipped", 0)
 		self.assertEqual(state.unreadable, "signed_out")
 		self.assertEqual(driver.loads, [rewards_state.EARN_URL] * 2)
-		self.assertEqual(driver.scripts, [rewards_state._NAVIGATION_SNAPSHOT])
+		self.assertEqual(driver.scripts, [])
 		diagnostics = [row for row in rows if row["type"] == "reader_navigation_diagnostic"]
 		self.assertEqual(len(diagnostics), 1)
 		self.assertEqual((diagnostics[0]["v"], diagnostics[0]["phase"], diagnostics[0]["section"], diagnostics[0]["reader_attempt"]), (1, "before", "initial", 1))
@@ -246,15 +267,23 @@ class ReaderNavigationDiagnosticTests(unittest.TestCase):
 		self.assertEqual(driver.scripts, [])
 		emit.assert_not_called()
 
-	def test_actual_diagnostic_javascript_only_exports_classes_and_readiness(self):
-		fixture = Path(__file__).parent / "fixtures/reader_header_dom.js"
-		for url, state, expected in (("https://login.live.com/?secret=" + PRIVATE[0], "loading", "login.live.com"),
-			("https://rewards.bing.com/earn?secret=" + PRIVATE[1], "complete", "rewards"), (PRIVATE[3], "interactive", "other")):
-			result = subprocess.run([shutil.which("node"), str(fixture)],
-				input=json.dumps({"script": rewards_state._NAVIGATION_SNAPSHOT, "tree": {"tag": "document", "text": " ".join(PRIVATE)}, "url": url, "ready_state": state}),
-				text=True, encoding="utf-8", capture_output=True, timeout=30,
-				env={key: value for key, value in os.environ.items() if key not in ("NODE_OPTIONS", "NODE_PATH")})
-			self.assertEqual(result.returncode, 0)
-			self.assertEqual(json.loads(result.stdout), {"effects": 0, "result": {"host_class": expected, "ready_state": state}})
+	def test_webdriver_metadata_only_exports_host_class_without_dom_or_page_script(self):
+		for url, expected in (("https://login.live.com/?secret=" + PRIVATE[0], "login.live.com"),
+			("https://rewards.bing.com/earn?secret=" + PRIVATE[1], "rewards"), (PRIVATE[3], "other"), ("about:blank", "empty")):
+			driver = NavigationDriver(Clock())
+			driver.current_url = url
+			with patch.object(driver, "execute_script", side_effect=AssertionError("No scripts on failed pages")) as script, \
+				patch.object(driver, "find_elements", create=True, side_effect=AssertionError("No stale DOM reads")) as dom, \
+				patch.object(run_record, "current", return_value=object()), patch.object(run_record, "emit") as emit:
+				rewards_state._capture_navigation_failure(driver, {})
+			packet = emit.call_args.kwargs
+			self.assertEqual((packet["sample_status"], packet["sampled_host_class"], packet["ready_state"]), ("observed", expected, "not_read"))
+			script.assert_not_called()
+			dom.assert_not_called()
 			for marker in PRIVATE:
-				self.assertNotIn(marker, result.stdout)
+				self.assertNotIn(marker, json.dumps(packet))
+
+	def test_untrusted_ready_state_is_never_recorded_as_a_document_observation(self):
+		for value in ("complete", "interactive", "loading", PRIVATE[0], None):
+			packet = rewards_state._navigation_record({"sample": {"ready_state": value}})
+			self.assertEqual(packet["ready_state"], "not_read")
