@@ -7,7 +7,7 @@ import tempfile
 import unittest
 import xml.etree.ElementTree as ET
 from dataclasses import replace
-from datetime import datetime, time, timezone
+from datetime import datetime, time, timedelta, timezone
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from unittest.mock import patch
@@ -117,6 +117,61 @@ class SchedulePureTests(unittest.TestCase):
 
 	def test_default_trigger_times(self):
 		self.assertEqual(schedule.trigger_times(DEFAULT), [time(9, 45), time(13, 45), time(17, 45), time(21, 45)])
+
+	def test_default_xml_bytes_and_config_hash_keep_the_0313_fixture(self):
+		fixture = (Path(__file__).parent / "fixtures/schedule/automatic.xml").read_bytes()
+		xml = schedule.build_task_xml(DEFAULT, COMMAND, r"C:\RewardsFarmer", r"DESKTOP-ABC\user", NOW)
+		self.assertEqual(xml.encode("utf-8"), fixture.replace(b"\r\n", b"\n"))
+		description = schedule._text(ET.fromstring(fixture.decode("utf-8").split("\n", 1)[1]), "RegistrationInfo/Description")
+		self.assertEqual(schedule.config_hash(DEFAULT, COMMAND), description.rsplit("config=", 1)[1])
+
+	def test_overnight_trigger_order_wraps_from_start_and_single_check_uses_start(self):
+		s = replace(DEFAULT, window_start=time(21, 45), window_end=time(9, 45))
+		self.assertEqual(schedule.trigger_times(s), [time(21, 45), time(1, 45), time(5, 45), time(9, 45)])
+		self.assertEqual(schedule.trigger_times(replace(s, checks=1)), [time(21, 45)])
+		self.assertEqual(schedule.trigger_times(replace(s, window_start=time(23, 45), window_end=time(0, 15), checks=2)), [time(23, 45), time(0, 15)])
+		for invalid in (replace(s, window_end=s.window_start), replace(s, window_start=time(23, 46), window_end=time(0, 15), checks=2)):
+			with self.assertRaisesRegex(ValueError, "Invalid schedule window"):
+				schedule.trigger_times(invalid)
+
+	def test_overnight_daily_xml_keeps_daily_calendar_and_wraps_clock(self):
+		s = replace(DEFAULT, window_start=time(21, 45), window_end=time(1, 45), checks=2)
+		root = tree(s)
+		triggers = root.find("{" + schedule._NS + "}Triggers")
+		self.assertEqual([schedule._text(row, "StartBoundary") for row in triggers], ["2026-10-14T21:45:00", "2026-10-15T01:45:00"])
+		self.assertEqual([schedule._text(row, "ScheduleByDay/DaysInterval") for row in triggers], ["1", "1"])
+		self.assertTrue(all(row.find("{" + schedule._NS + "}ScheduleByWeek") is None for row in triggers))
+
+	def test_overnight_weekly_xml_uses_following_weekday_only_for_tail_clocks(self):
+		for days, before, after in ((frozenset(("fri",)), ["Friday"], ["Saturday"]), (frozenset(("sun",)), ["Sunday"], ["Monday"]),
+			(frozenset(("fri", "sun")), ["Friday", "Sunday"], ["Monday", "Saturday"])):
+			with self.subTest(days=days):
+				s = replace(DEFAULT, window_start=time(21, 45), window_end=time(9, 45), days=days)
+				triggers = tree(s).find("{" + schedule._NS + "}Triggers")
+				actual = [[child.tag.rsplit("}", 1)[-1] for child in trigger.find("{" + schedule._NS + "}ScheduleByWeek/{" + schedule._NS + "}DaysOfWeek")] for trigger in triggers]
+				self.assertEqual(actual, [before, after, after, after])
+				self.assertEqual([schedule._text(row, "RandomDelay") for row in triggers], ["PT15M"] * 4)
+
+	def test_overnight_next_check_includes_yesterday_tail_and_strict_future(self):
+		s = replace(DEFAULT, window_start=time(21, 45), window_end=time(9, 45))
+		for at, expected in ((datetime(2026, 10, 14, 21), datetime(2026, 10, 14, 21, 45)),
+			(datetime(2026, 10, 14, 22), datetime(2026, 10, 15, 1, 45)),
+			(datetime(2026, 10, 15, 0, 15), datetime(2026, 10, 15, 1, 45)),
+			(datetime(2026, 10, 15, 1, 45), datetime(2026, 10, 15, 5, 45)),
+			(datetime(2026, 10, 15, 9, 45), datetime(2026, 10, 15, 21, 45))):
+			for zone in (None, timezone.utc, timezone(timedelta(hours=5, minutes=30))):
+				with self.subTest(at=at, zone=zone):
+					self.assertEqual(schedule.next_check(s, at.replace(tzinfo=zone)), expected.replace(tzinfo=zone))
+
+	def test_overnight_next_check_uses_start_weekday_not_tail_weekday(self):
+		base = replace(DEFAULT, window_start=time(21, 45), window_end=time(9, 45))
+		for s, now, expected in ((replace(base, days=frozenset(("fri",))), datetime(2026, 10, 17, 0, 30), datetime(2026, 10, 17, 1, 45)),
+			(replace(base, days=frozenset(("sat",))), datetime(2026, 10, 17, 0, 30), datetime(2026, 10, 17, 21, 45)),
+			(replace(base, days=frozenset(("fri",))), datetime(2026, 10, 17, 9, 45), datetime(2026, 10, 23, 21, 45)),
+			(replace(base, days=frozenset(("sun",))), datetime(2026, 10, 19, 0, 30), datetime(2026, 10, 19, 1, 45)),
+			(replace(base, days=frozenset(("fri",)), checks=1), datetime(2026, 10, 17, 0, 30), datetime(2026, 10, 23, 21, 45))):
+			with self.subTest(days=s.days, checks=s.checks, now=now):
+				self.assertEqual(schedule.next_check(s, now), expected)
 
 	def test_modes_single_and_floor_spacing(self):
 		self.assertEqual(schedule.trigger_times(replace(DEFAULT, checks=1)), [time(9, 45)])

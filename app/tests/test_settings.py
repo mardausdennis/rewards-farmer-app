@@ -271,7 +271,7 @@ class SettingsTests(unittest.TestCase):
 
 	def test_validation_errors_for_every_field(self):
 		current = settings.load()
-		cases = [("schedule.mode", "unknown", "out_of_range"), ("schedule.window_start", "25:00", "out_of_range"), ("schedule.window_end", "01:00", "window_order"), ("schedule.checks", 13, "out_of_range"), ("schedule.time", "9:45", "out_of_range"), ("schedule.days", [], "days_empty"), ("schedule.random_delay", 1, "out_of_range"), ("schedule.catch_up", "true", "out_of_range"), ("schedule.on_battery", 1, "out_of_range"), ("schedule.min_points", 0, "out_of_range"), ("run.browser_mode", "bad", "out_of_range"), ("run.tasks_off", list(settings._TASK_IDS), "tasks_all_off"), ("run.search_source", "bad", "out_of_range"), ("run.ollama_url", "file:///tmp", "url_invalid"), ("run.ollama_model", "has space", "model_required"), ("run.openrouter_key", 1, "key_required"), ("run.openrouter_model", "", "model_required"), ("notify.policy", "bad", "out_of_range"), ("notify.webhook_url", "http://example.test", "https_required"), ("app.autostart", 1, "out_of_range"), ("app.close_to_tray", None, "out_of_range"), ("app.language", "not-a-locale", "out_of_range"), ("app.update_check", "yes", "out_of_range"), ("advanced.edge_path", str(self.root / "missing.exe"), "file_missing"), ("advanced.driver_path", str(self.root / "missing.exe"), "file_missing"), ("advanced.log_level", "CRITICAL", "out_of_range"), ("advanced.data_folder", "relative", "folder_invalid")]
+		cases = [("schedule.mode", "unknown", "out_of_range"), ("schedule.window_start", "25:00", "out_of_range"), ("schedule.window_end", current["schedule.window_start"], "window_order"), ("schedule.checks", 13, "out_of_range"), ("schedule.time", "9:45", "out_of_range"), ("schedule.days", [], "days_empty"), ("schedule.random_delay", 1, "out_of_range"), ("schedule.catch_up", "true", "out_of_range"), ("schedule.on_battery", 1, "out_of_range"), ("schedule.min_points", 0, "out_of_range"), ("run.browser_mode", "bad", "out_of_range"), ("run.tasks_off", list(settings._TASK_IDS), "tasks_all_off"), ("run.search_source", "bad", "out_of_range"), ("run.ollama_url", "file:///tmp", "url_invalid"), ("run.ollama_model", "has space", "model_required"), ("run.openrouter_key", 1, "key_required"), ("run.openrouter_model", "", "model_required"), ("notify.policy", "bad", "out_of_range"), ("notify.webhook_url", "http://example.test", "https_required"), ("app.autostart", 1, "out_of_range"), ("app.close_to_tray", None, "out_of_range"), ("app.language", "not-a-locale", "out_of_range"), ("app.update_check", "yes", "out_of_range"), ("advanced.edge_path", str(self.root / "missing.exe"), "file_missing"), ("advanced.driver_path", str(self.root / "missing.exe"), "file_missing"), ("advanced.log_level", "CRITICAL", "out_of_range"), ("advanced.data_folder", "relative", "folder_invalid")]
 		for key, value, code in cases:
 			with self.subTest(key=key):
 				self.assertEqual(settings.validate({key: value}, current)[key], code)
@@ -281,6 +281,25 @@ class SettingsTests(unittest.TestCase):
 		file = self.root / "wrong.exe"
 		file.touch()
 		self.assertEqual(settings.validate({"advanced.edge_path": str(file)}, current)["advanced.edge_path"], "file_wrong_name")
+
+	def test_overnight_window_validates_and_roundtrips_without_new_settings(self):
+		self.envfile("QUERY_SOURCE=trends\nUNKNOWN=keep\n")
+		changes = {"schedule.window_start": "21:45", "schedule.window_end": "09:45", "schedule.checks": 4}
+		self.assertEqual(settings.validate(changes, settings.load()), {})
+		values = settings.save(changes)["values"]
+		self.assertEqual(tuple(values), settings.SETTING_IDS)
+		for key, value in changes.items():
+			self.assertEqual(values[key], value)
+		self.assertEqual(dotenv_values(self.root / ".env")["REWARDS_SCHEDULE_WINDOW"], "21:45-09:45")
+		self.assertEqual(dotenv_values(self.root / ".env")["UNKNOWN"], "keep")
+		self.ensure_mock.assert_called_once()
+
+	def test_overnight_length_not_clock_order_controls_minimum_spacing(self):
+		current = settings.load()
+		for start, end, checks, expected in (("23:45", "00:15", 2, {}), ("23:46", "00:15", 2, {"schedule.window_end": "window_too_short"}),
+			("21:45", "09:45", 12, {}), ("23:59", "00:00", 1, {}), ("21:45", "21:45", 1, {"schedule.window_end": "window_order"})):
+			with self.subTest(start=start, end=end, checks=checks):
+				self.assertEqual(settings.validate({"schedule.window_start": start, "schedule.window_end": end, "schedule.checks": checks}, current), expected)
 
 	def test_invalid_save_has_no_side_effects(self):
 		self.envfile("# existing\nQUERY_SOURCE=trends\n")

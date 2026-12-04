@@ -124,7 +124,8 @@ def last_slot(values, at):
 		clocks = schedule.trigger_times(s)
 		if not clocks or clocks[-1] != end: return None
 		for date in (at.date(), at.date() - timedelta(days=1)):
-			if _DAYS[date.weekday()] not in s.days: continue
+			start_date = date - timedelta(days=schedule._trigger_day_offset(s, clocks[-1]))
+			if _DAYS[start_date.weekday()] not in s.days: continue
 			nominal = datetime.combine(date, end, tzinfo=at.tzinfo)
 			if 0 <= (at - nominal).total_seconds() < s.random_delay * 60 + 60:
 				return nominal
