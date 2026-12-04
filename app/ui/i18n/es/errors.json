@@ -92,7 +92,7 @@
     "errors.app.accounts_recycle_failed": {"text": "Se quitó la cuenta, pero no se pudieron enviar sus datos del navegador a la Papelera de reciclaje. Siguen en {path}.", "src": "ddafce65"},
     "errors.app.accounts_root_recycle_failed": {"text": "No se pudieron enviar los datos del navegador a la Papelera de reciclaje, así que la cuenta se conserva. Cierra Edge e inténtalo de nuevo.", "src": "00de8cbd"},
     "errors.app.accounts_add_unsupported": {"text": "Aún no se puede agregar una segunda cuenta porque Edge la conectaría a la cuenta que ya usas. Tu cuenta actual sigue funcionando.", "src": "bc2c0d2a"},
-    "errors.settings.window_order": {"text": "La hora de fin debe ser posterior a la de inicio.", "src": "67d2b589"},
+    "errors.settings.window_order": {"text": "La hora de inicio y la de fin no pueden ser iguales.", "src": "5597983c"},
     "errors.settings.window_too_short": {"plural": "checks", "forms": {"one": "La franja horaria es demasiado corta para {checks} comprobación.", "many": "La franja horaria es demasiado corta para {checks} comprobaciones.", "other": "La franja horaria es demasiado corta para {checks} comprobaciones."}, "src": "a9394dcf"},
     "errors.settings.days_empty": {"text": "Elige al menos un día.", "src": "dd194770"},
     "errors.settings.url_invalid": {"text": "La aplicación no puede usar esta dirección web.", "src": "3da78aa4"},

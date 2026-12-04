@@ -92,7 +92,7 @@
     "errors.app.accounts_recycle_failed": {"text": "Le compte a été retiré, mais ses données de navigation n’ont pas pu être placées dans la Corbeille. Elles se trouvent toujours dans {path}.", "src": "ddafce65"},
     "errors.app.accounts_root_recycle_failed": {"text": "Les données de navigation n’ont pas pu être placées dans la Corbeille. Ce compte est donc conservé. Fermez Edge et réessayez.", "src": "00de8cbd"},
     "errors.app.accounts_add_unsupported": {"text": "L’ajout d’un deuxième compte n’est pas encore pris en charge car Edge le connecterait au compte déjà utilisé. Votre compte actuel continue de fonctionner.", "src": "bc2c0d2a"},
-    "errors.settings.window_order": {"text": "L’heure de fin doit être après l’heure de début.", "src": "67d2b589"},
+    "errors.settings.window_order": {"text": "L’heure de début et l’heure de fin doivent être différentes.", "src": "5597983c"},
     "errors.settings.window_too_short": {"plural": "checks", "forms": {"one": "La plage horaire est trop courte pour {checks} vérification.", "many": "La plage horaire est trop courte pour {checks} vérifications.", "other": "La plage horaire est trop courte pour {checks} vérifications."}, "src": "a9394dcf"},
     "errors.settings.days_empty": {"text": "Choisissez au moins un jour.", "src": "dd194770"},
     "errors.settings.url_invalid": {"text": "L’application ne peut pas utiliser cette adresse web.", "src": "3da78aa4"},

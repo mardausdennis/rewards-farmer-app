@@ -92,7 +92,7 @@
     "errors.app.accounts_recycle_failed": {"text": "アカウントは削除しましたが、ブラウザー データをごみ箱へ移動できませんでした。データは {path} に残っています。", "src": "ddafce65"},
     "errors.app.accounts_root_recycle_failed": {"text": "ブラウザー データをごみ箱へ移動できなかったため、アカウントは残っています。Edge を閉じて、もう一度お試しください。", "src": "00de8cbd"},
     "errors.app.accounts_add_unsupported": {"text": "Edge が現在使用中のアカウントに連携してしまうため、2 つ目のアカウントはまだ追加できません。現在のアカウントは引き続き使えます。", "src": "bc2c0d2a"},
-    "errors.settings.window_order": {"text": "終了時刻は開始時刻より後にしてください。", "src": "67d2b589"},
+    "errors.settings.window_order": {"text": "開始時刻と終了時刻は同じにできません。", "src": "5597983c"},
     "errors.settings.window_too_short": {"plural": "checks", "forms": {"other": "{checks} 回の確認には、時間帯が短すぎます。"}, "src": "a9394dcf"},
     "errors.settings.days_empty": {"text": "少なくとも 1 つの曜日を選んでください。", "src": "dd194770"},
     "errors.settings.url_invalid": {"text": "この Web アドレスはアプリで使えません。", "src": "3da78aa4"},

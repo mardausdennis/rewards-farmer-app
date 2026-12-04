@@ -92,7 +92,7 @@
     "errors.app.accounts_recycle_failed": {"text": "A conta foi removida, mas não foi possível mover os dados do navegador para a Lixeira. Eles continuam em {path}.", "src": "ddafce65"},
     "errors.app.accounts_root_recycle_failed": {"text": "Não foi possível mover os dados do navegador para a Lixeira, então esta conta foi mantida. Feche o Edge e tente novamente.", "src": "00de8cbd"},
     "errors.app.accounts_add_unsupported": {"text": "Ainda não é possível adicionar uma segunda conta, pois o Edge a conectaria à conta que já usa. Sua conta atual continua funcionando.", "src": "bc2c0d2a"},
-    "errors.settings.window_order": {"text": "A hora de término deve ser posterior à hora de início.", "src": "67d2b589"},
+    "errors.settings.window_order": {"text": "A hora de início e a de término não podem ser iguais.", "src": "5597983c"},
     "errors.settings.window_too_short": {"plural": "checks", "forms": {"one": "O intervalo de tempo é curto demais para {checks} verificação.", "many": "O intervalo de tempo é curto demais para {checks} verificações.", "other": "O intervalo de tempo é curto demais para {checks} verificações."}, "src": "a9394dcf"},
     "errors.settings.days_empty": {"text": "Escolha pelo menos um dia.", "src": "dd194770"},
     "errors.settings.url_invalid": {"text": "Este endereço web não pode ser usado pelo app.", "src": "3da78aa4"},
