@@ -165,9 +165,9 @@ def validate(changes: dict[str, object], current: dict[str, object]) -> dict[str
 	if not any(key in errors for key in ("schedule.window_start", "schedule.window_end", "schedule.checks")):
 		start = sum(int(part) * multiplier for part, multiplier in zip(values["schedule.window_start"].split(":"), (60, 1)))
 		end = sum(int(part) * multiplier for part, multiplier in zip(values["schedule.window_end"].split(":"), (60, 1)))
-		if end <= start:
+		if end == start:
 			errors["schedule.window_end"] = "window_order"
-		elif end - start < 30 * (values["schedule.checks"] - 1):
+		elif (end - start) % 1440 < 30 * (values["schedule.checks"] - 1):
 			errors["schedule.window_end"] = "window_too_short"
 	days = values.get("schedule.days")
 	if not isinstance(days, list) or not days or any(day not in _DAYS for day in days):

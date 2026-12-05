@@ -92,7 +92,7 @@
     "errors.app.accounts_recycle_failed": {"text": "帐户已移除，但浏览器数据无法移到回收站。数据仍在 {path} 中。", "src": "ddafce65"},
     "errors.app.accounts_root_recycle_failed": {"text": "浏览器数据无法移到回收站，因此帐户仍保留。请关闭 Edge 后重试。", "src": "00de8cbd"},
     "errors.app.accounts_add_unsupported": {"text": "暂不支持添加第二个帐户，因为 Edge 会将其关联到你已在使用的帐户。当前帐户仍可正常使用。", "src": "bc2c0d2a"},
-    "errors.settings.window_order": {"text": "结束时间必须晚于开始时间。", "src": "67d2b589"},
+    "errors.settings.window_order": {"text": "开始时间和结束时间不能相同。", "src": "5597983c"},
     "errors.settings.window_too_short": {"plural": "checks", "forms": {"other": "这个时间段太短，无法安排 {checks} 次检查。"}, "src": "a9394dcf"},
     "errors.settings.days_empty": {"text": "请至少选择一天。", "src": "dd194770"},
     "errors.settings.url_invalid": {"text": "应用无法使用这个网址。", "src": "3da78aa4"},

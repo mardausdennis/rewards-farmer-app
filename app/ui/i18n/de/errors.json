@@ -92,7 +92,7 @@
     "errors.app.accounts_recycle_failed": {"text": "Das Konto ist entfernt, aber seine Browserdaten konnten nicht in den Papierkorb verschoben werden. Sie liegen noch unter {path}.", "src": "ddafce65"},
     "errors.app.accounts_root_recycle_failed": {"text": "Die Browserdaten konnten nicht in den Papierkorb verschoben werden. Das Konto bleibt daher bestehen. Schließe Edge und versuche es erneut.", "src": "00de8cbd"},
     "errors.app.accounts_add_unsupported": {"text": "Ein zweites Konto wird noch nicht unterstützt, weil Edge es mit deinem bisherigen Konto verbinden würde. Dein jetziges Konto funktioniert weiter.", "src": "bc2c0d2a"},
-    "errors.settings.window_order": {"text": "Die Endzeit muss nach der Startzeit liegen.", "src": "67d2b589"},
+    "errors.settings.window_order": {"text": "Start- und Endzeit dürfen nicht gleich sein.", "src": "5597983c"},
     "errors.settings.window_too_short": {"plural": "checks", "forms": {"one": "Das Zeitfenster ist für {checks} Prüfung zu kurz.", "other": "Das Zeitfenster ist für {checks} Prüfungen zu kurz."}, "src": "a9394dcf"},
     "errors.settings.days_empty": {"text": "Wähle mindestens einen Tag.", "src": "dd194770"},
     "errors.settings.url_invalid": {"text": "Die App kann diese Webadresse nicht nutzen.", "src": "3da78aa4"},

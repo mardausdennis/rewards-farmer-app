@@ -158,7 +158,7 @@ The app edits the same keys as the CLI without removing comments or unrelated se
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `REWARDS_SCHEDULE_MODE` | `automatic` | `automatic` checks before running, `fixed` checks at one daily time, `manual` disables the app task |
-| `REWARDS_SCHEDULE_WINDOW` | `09:45-21:45` | Local-time window for automatic checks |
+| `REWARDS_SCHEDULE_WINDOW` | `09:45-21:45` | Local-time window for automatic checks; the end may be after midnight, e.g. `21:45-09:45`, with selected days naming the window's start day |
 | `REWARDS_SCHEDULE_CHECKS` | `4` | Checks per automatic window, 1 to 12 |
 | `REWARDS_SCHEDULE_TIME` | `09:45` | Local time for fixed mode |
 | `REWARDS_SCHEDULE_DAYS` | `mon,tue,wed,thu,fri,sat,sun` | Days to check |

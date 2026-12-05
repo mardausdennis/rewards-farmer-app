@@ -207,6 +207,21 @@ class RuntimeTests(unittest.TestCase):
 		self.runtime._advance_schedule(RealDatetime(2026, 10, 19, tzinfo=timezone.utc))
 		self.assertEqual(self.runtime._schedule_status, {"mode": "manual", "next_at": None})
 
+	def test_overnight_schedule_projection_uses_yesterday_tail_without_task_write(self):
+		from rfapp import schedule
+		with patch.object(schedule.paths, "task_name", return_value="RewardsFarmerApp_test0000"):
+			config = schedule.ScheduleSettings("automatic", DayTime(21, 45), DayTime(9, 45), 4, DayTime(9, 45), frozenset(("fri",)), 15, True, True, 15, 1)
+			self.runtime._schedule_settings = config
+			self.runtime._schedule_status = {"mode": "automatic", "next_at": None}
+			self.schedule.next_check.side_effect = schedule.next_check
+			at = RealDatetime(2026, 10, 17, 0, 30, tzinfo=timezone.utc)
+			self.runtime._advance_schedule(at)
+			self.assertEqual(self.runtime._schedule_status["next_at"], "2026-10-17T01:45:00Z")
+			self.runtime._advance_schedule(at.replace(hour=1, minute=45))
+			self.assertEqual(self.runtime._schedule_status["next_at"], "2026-10-17T05:45:00Z")
+			self.schedule.status.assert_not_called()
+			self.schedule.ensure.assert_not_called()
+
 	def test_midnight_without_file_writes_refreshes_today_values_and_pushes_overview(self):
 		clock = Mock(wraps=RealDatetime)
 		clock.now.return_value = RealDatetime(2026, 10, 19, 23, 59, 59).astimezone()

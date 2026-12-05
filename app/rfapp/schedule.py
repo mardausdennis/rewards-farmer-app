@@ -74,10 +74,16 @@ def trigger_times(s: ScheduleSettings) -> list[time]:
 		raise ValueError("Invalid schedule")
 	start = s.window_start.hour * 60 + s.window_start.minute
 	end = s.window_end.hour * 60 + s.window_end.minute
-	if end <= start or end - start < 30 * (s.checks - 1):
+	span = (end - start) % 1440
+	if end == start or span < 30 * (s.checks - 1):
 		raise ValueError("Invalid schedule window")
-	minutes = [start] if s.checks == 1 else [start + index * (end - start) // (s.checks - 1) for index in range(s.checks)]
-	return [time(minute // 60, minute % 60) for minute in minutes]
+	minutes = [start] if s.checks == 1 else [start + index * span // (s.checks - 1) for index in range(s.checks)]
+	return [time(minute // 60 % 24, minute % 60) for minute in minutes]
+
+
+def _trigger_day_offset(s: ScheduleSettings, clock: time) -> int:
+	# Selected weekdays belong to the window's start, not its morning tail.
+	return int(s.mode == "automatic" and s.window_end < s.window_start and clock < s.window_start)
 
 
 def config_hash(s: ScheduleSettings, command: list[str]) -> str:
@@ -108,8 +114,10 @@ def build_task_xml(s: ScheduleSettings, command: list[str], working_dir: str, us
 		if s.days == frozenset(_DAYS):
 			lines += ["      <ScheduleByDay>", "        <DaysInterval>1</DaysInterval>", "      </ScheduleByDay>"]
 		else:
+			offset = _trigger_day_offset(s, clock)
+			days = frozenset(_DAYS[(index + offset) % 7] for index, day in enumerate(_DAYS) if day in s.days)
 			lines += ["      <ScheduleByWeek>", "        <WeeksInterval>1</WeeksInterval>", "        <DaysOfWeek>"]
-			lines += [f"          <{tag}/>" for day, tag in zip(_DAYS, _DAY_TAGS) if day in s.days]
+			lines += [f"          <{tag}/>" for day, tag in zip(_DAYS, _DAY_TAGS) if day in days]
 			lines += ["        </DaysOfWeek>", "      </ScheduleByWeek>"]
 		lines.append("    </CalendarTrigger>")
 	lines += ["  </Triggers>", "  <Principals>", '    <Principal id="Author">', f"      <UserId>{escape(user_id)}</UserId>", "      <LogonType>InteractiveToken</LogonType>", "      <RunLevel>LeastPrivilege</RunLevel>", "    </Principal>", "  </Principals>", "  <Settings>"]
@@ -132,15 +140,18 @@ def build_task_xml(s: ScheduleSettings, command: list[str], working_dir: str, us
 def next_check(s: ScheduleSettings, now: datetime) -> datetime | None:
 	_guard_name(paths.task_name())
 	times = trigger_times(s)
-	for offset in range(8):
+	candidates = []
+	# Yesterday may still own this morning's triggers. Wrapped clocks are in
+	# window order, so choose the earliest candidate rather than the first.
+	for offset in range(-1, 8):
 		date = now.date() + timedelta(days=offset)
 		if _DAYS[date.weekday()] not in s.days:
 			continue
 		for clock in times:
-			candidate = datetime.combine(date, clock, tzinfo=now.tzinfo)
+			candidate = datetime.combine(date + timedelta(days=_trigger_day_offset(s, clock)), clock, tzinfo=now.tzinfo)
 			if candidate > now:
-				return candidate
-	return None
+				candidates.append(candidate)
+	return min(candidates) if candidates else None
 
 
 def current_user_id() -> str:

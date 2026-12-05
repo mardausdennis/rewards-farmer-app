@@ -182,6 +182,47 @@ class EdgeSettingTests(unittest.TestCase):
 		self.assertEqual(edge_streak.last_slot({**values,"schedule.window_end":"23:55"},datetime(2026,11,12,0,5)).date().isoformat(),"2026-11-11")
 		self.assertIsNone(edge_streak.last_slot({**values,"schedule.checks":1},datetime(2026,11,11,21,50)))
 
+	def test_overnight_last_slot_is_next_date_but_uses_start_weekday(self):
+		from rfapp import edge_streak
+		values = {**settings._DEFAULTS, "schedule.window_start": "21:45", "schedule.window_end": "09:45", "schedule.days": ["fri"]}
+		start = datetime(2026, 10, 16, 21, 45)
+		self.assertEqual(start.weekday(), 4)
+		for zone in (None, timezone.utc, timezone(timedelta(hours=-4))):
+			end = (start + timedelta(hours=12)).replace(tzinfo=zone)
+			with self.subTest(zone=zone):
+				self.assertEqual(edge_streak.last_slot(values, end), end)
+				self.assertEqual(edge_streak.last_slot(values, end + timedelta(minutes=15, seconds=59)), end)
+				self.assertIsNone(edge_streak.last_slot(values, end + timedelta(minutes=16)))
+				self.assertIsNone(edge_streak.last_slot(values, end - timedelta(seconds=1)))
+				self.assertIsNone(edge_streak.last_slot(values, start.replace(tzinfo=zone)))
+				self.assertIsNone(edge_streak.last_slot({**values, "schedule.days": ["sat"]}, end))
+				self.assertIsNone(edge_streak.last_slot({**values, "schedule.checks": 1}, end))
+		monday = datetime(2026, 10, 19, 9, 45)
+		self.assertEqual(monday.weekday(), 0)
+		self.assertEqual(edge_streak.last_slot({**values, "schedule.days": ["sun"]}, monday), monday)
+
+	def test_overnight_end_near_midnight_keeps_start_day_for_delay_tail(self):
+		from rfapp import edge_streak
+		values = {**settings._DEFAULTS, "schedule.window_start": "21:45", "schedule.window_end": "00:00", "schedule.days": ["fri"], "schedule.random_delay": 0}
+		end = datetime(2026, 10, 17)
+		self.assertEqual(edge_streak.last_slot(values, end + timedelta(seconds=59)), end)
+		self.assertIsNone(edge_streak.last_slot(values, end + timedelta(seconds=60)))
+
+	def test_overnight_plan_reads_history_from_end_date_not_window_start_date(self):
+		from rfapp import edge_streak
+		with patch.object(self, "home", self.root, create=True), patch.object(self, "folder", self.root / "runs", create=True):
+			EdgeSupervisorTests.prior_state(self, stamp=datetime(2026, 10, 17, 5, 45).astimezone().isoformat())
+		values = {**settings._DEFAULTS, "schedule.window_start": "21:45", "schedule.window_end": "09:45", "schedule.days": ["fri"], "run.edge_streak": "fill"}
+		at = datetime(2026, 10, 17, 9, 50).astimezone()
+		plan = edge_streak.plan(values, "scheduled", at, elapsed_seconds=0, accounts=1, account_ids=["account-1"], user_data_dir=self.root / "profile")
+		self.assertTrue(plan["enabled"])
+		self.assertEqual(datetime.fromisoformat(plan["slot"]).date(), at.date())
+		for path in (self.root / "runs").glob("*.jsonl"):
+			path.unlink()
+		with patch.object(self, "home", self.root, create=True), patch.object(self, "folder", self.root / "runs", create=True):
+			EdgeSupervisorTests.prior_state(self, stamp=datetime(2026, 10, 16, 21, 50).astimezone().isoformat())
+		self.assertFalse(edge_streak.plan(values, "scheduled", at, elapsed_seconds=0, accounts=1, account_ids=["account-1"], user_data_dir=self.root / "profile")["enabled"])
+
 	def test_counted_day_requires_exact_bound_maximum_and_complete_account(self):
 		from rfapp import edge_streak
 		self.envfile("QUERY_SOURCE=trends\nREWARDS_EDGE_STREAK=fill\n")

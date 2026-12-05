@@ -92,7 +92,7 @@
     "errors.app.accounts_recycle_failed": {"text": "أُزيل الحساب، لكن تعذر نقل بيانات متصفحه إلى سلة المحذوفات. ما زالت البيانات في {path}.", "src": "ddafce65"},
     "errors.app.accounts_root_recycle_failed": {"text": "تعذر نقل بيانات المتصفح إلى سلة المحذوفات، لذا بقي هذا الحساب. أغلق Edge وحاول مجددًا.", "src": "00de8cbd"},
     "errors.app.accounts_add_unsupported": {"text": "إضافة حساب ثانٍ غير مدعومة بعد، لأن Edge سيربطه بالحساب الذي تستخدمه حاليًا. سيواصل حسابك الحالي العمل.", "src": "bc2c0d2a"},
-    "errors.settings.window_order": {"text": "يجب أن يكون وقت الانتهاء بعد وقت البدء.", "src": "67d2b589"},
+    "errors.settings.window_order": {"text": "لا يمكن أن يكون وقت البدء ووقت الانتهاء متطابقين.", "src": "5597983c"},
     "errors.settings.window_too_short": {"plural": "checks", "forms": {"zero": "الفترة المحددة أقصر من أن تتسع لعدد {checks} من عمليات التحقق.", "one": "الفترة المحددة أقصر من أن تتسع لعملية تحقق واحدة.", "two": "الفترة المحددة أقصر من أن تتسع لعمليتَي تحقق.", "few": "الفترة المحددة أقصر من أن تتسع لـ {checks} عمليات تحقق.", "many": "الفترة المحددة أقصر من أن تتسع لـ {checks} عملية تحقق.", "other": "الفترة المحددة أقصر من أن تتسع لـ {checks} عملية تحقق."}, "src": "a9394dcf"},
     "errors.settings.days_empty": {"text": "اختر يومًا واحدًا على الأقل.", "src": "dd194770"},
     "errors.settings.url_invalid": {"text": "لا يمكن للتطبيق استخدام عنوان الويب هذا.", "src": "3da78aa4"},
