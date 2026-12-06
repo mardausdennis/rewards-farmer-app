@@ -894,6 +894,19 @@ class _Runtime:
 		self._window.destroy()
 
 
+_UI_TYPES = {".js": "text/javascript", ".mjs": "text/javascript", ".css": "text/css", ".html": "text/html", ".json": "application/json", ".svg": "image/svg+xml", ".png": "image/png"}
+
+
+def _pin_ui_mime_types():
+	# pywebview's server takes each file's type from mimetypes, and on Windows mimetypes reads
+	# HKEY_CLASSES_ROOT\.js "Content Type", which some programs set to text/plain. WebView2 then
+	# refuses every module script and the window stays an empty frame (issue #7). The UI's own
+	# file types are fixed here, after mimetypes has read the registry.
+	import mimetypes
+	for extension, mime in _UI_TYPES.items():
+		mimetypes.add_type(mime, extension)
+
+
 def run(start_hidden=False, page=None, dependencies=None, tray_image=None, on_started=None):
 	from rfapp.single_instance import SingleInstance
 	instance = SingleInstance(start_hidden=start_hidden)
@@ -906,6 +919,7 @@ def run(start_hidden=False, page=None, dependencies=None, tray_image=None, on_st
 		runtime = _Runtime(window, bridge, instance, tray_image=tray_image)
 		runtime._tray.start()
 		import webview
+		_pin_ui_mime_types()
 		webview.start(runtime.start, args=(on_started,), gui="edgechromium", http_server=True, private_mode=True, debug=os.environ.get("REWARDS_APP_DEBUG") == "1")
 	finally:
 		if runtime:

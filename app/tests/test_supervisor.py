@@ -544,18 +544,34 @@ class SupervisorTests(unittest.TestCase):
 		self.assertEqual({key: events[0][key] for key in ("state", "waited_s", "gave_up")}, {"state": 3, "waited_s": 120, "gave_up": False})
 		self.assertEqual(self.execution_state.call_args_list, [mock.call(0x80000001), mock.call(0x80000000)])
 
-	def test_scheduled_wait_gives_up_at_forty_minutes_and_starts_below_normal(self):
+	def test_scheduled_wait_gives_up_at_forty_minutes_and_skips_the_slot(self):
+		# A full-screen app still in front after the whole wait leaves this slot
+		# out: no Edge, no record, no notification, nothing held awake.
 		reader = self._wait_with_states([4] * 41)
-		popen = self._stub_finished_farmer()
-		with mock.patch.object(run_lock, "status", return_value=None), mock.patch.object(supervisor.subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0x4000, create=True), self.assertLogs(supervisor.logger, level="INFO") as logs:
+		with mock.patch.object(run_lock, "status", return_value=None) as lock, mock.patch.object(run_record, "new_run_id", side_effect=AssertionError("run id for a skipped slot")) as new_id, \
+			mock.patch("rfapp.notify.after_run", side_effect=AssertionError("notified a skipped slot")), self.assertLogs(supervisor.logger, level="INFO") as logs:
 			self.assertEqual(supervisor.supervise("scheduled"), 0)
-		self.assertEqual(len(logs.output), 2)
+		self.assertEqual([call for call in lock.call_args_list if "directory" in call.kwargs], [mock.call(directory=str(self.home / "profile"))] * 2)
+		self.assertEqual(self.sleeps, [60] * 40)
+		self.assertEqual(reader.call_count, 41)
+		self.assertEqual(len(logs.output), 3)
+		self.assertIn("still open after 2400 seconds", logs.output[-1])
+		new_id.assert_not_called()
+		self.spawn.assert_not_called()
+		self.execution_state.assert_not_called()
+		self.assertFalse(self.folder.exists())
+
+	def test_scheduled_wait_that_ends_on_the_last_read_still_runs(self):
+		# The full screen closes exactly at the final read: the slot runs as before.
+		reader = self._wait_with_states([4] * 40 + [5])
+		popen = self._stub_finished_farmer()
+		with mock.patch.object(run_lock, "status", return_value=None), mock.patch.object(supervisor.subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0x4000, create=True), self.assertLogs(supervisor.logger, level="INFO"):
+			self.assertEqual(supervisor.supervise("scheduled"), 0)
 		self.assertEqual(self.sleeps, [60] * 40)
 		self.assertEqual(reader.call_count, 41)
 		self.assertEqual(popen.call_args.kwargs["creationflags"], getattr(subprocess, "CREATE_NO_WINDOW", 0) | 0x4000)
 		_, events = self.record()
-		self.assertEqual([event["type"] for event in events].count("deferred"), 1)
-		self.assertEqual({key: events[0][key] for key in ("state", "waited_s", "gave_up")}, {"state": 4, "waited_s": 2400, "gave_up": True})
+		self.assertEqual({key: events[0][key] for key in ("state", "waited_s", "gave_up")}, {"state": 4, "waited_s": 2400, "gave_up": False})
 
 	def test_profile_lock_taken_during_wait_skips_before_any_record_or_farmer(self):
 		self._wait_with_states([3, 5])
