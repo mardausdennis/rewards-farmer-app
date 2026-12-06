@@ -598,6 +598,33 @@ class WebViewSleepTests(unittest.TestCase):
 		action.assert_called_once_with()
 
 
+class UiMimeTypeTests(unittest.TestCase):
+	def test_ui_files_keep_their_types_when_the_registry_maps_js_to_text_plain(self):
+		# Issue #7: a registry that gives .js the type text/plain left the window an empty frame,
+		# because WebView2 refuses module scripts served as text/plain.
+		import mimetypes
+		registry = mimetypes.MimeTypes()
+		registry.add_type("text/plain", ".js")
+		registry.add_type("text/plain", ".css")
+		with patch.object(mimetypes, "_db", registry):
+			self.assertEqual(mimetypes.guess_type("main.js")[0], "text/plain")
+			window._pin_ui_mime_types()
+			guessed = {name: mimetypes.guess_type(name)[0] for name in ("js/main.js", "css/base.css", "index.html", "i18n/index.json", "img/icons.svg", "img/app-icon-256.png")}
+		self.assertEqual(guessed, {"js/main.js": "text/javascript", "css/base.css": "text/css", "index.html": "text/html", "i18n/index.json": "application/json", "img/icons.svg": "image/svg+xml", "img/app-icon-256.png": "image/png"})
+
+	def test_window_start_fixes_the_types_before_the_server_starts(self):
+		order = []
+		fake = SimpleNamespace(start=lambda *args, **kwargs: order.append("start"))
+		instance = Mock()
+		instance.acquire.return_value = True
+		runtime = Mock(_threads=[])
+		with patch.dict(sys.modules, {"webview": fake}), patch("rfapp.single_instance.SingleInstance", return_value=instance), \
+			patch.object(window, "Bridge"), patch.object(window, "_create_window"), patch.object(window, "_Runtime", return_value=runtime), \
+			patch.object(window, "_pin_ui_mime_types", side_effect=lambda: order.append("pin")):
+			window.run()
+		self.assertEqual(order, ["pin", "start"])
+
+
 class ChangeWaiterTests(unittest.TestCase):
 	def test_native_wait_blocks_once_rearms_changed_directory_and_closes_owned_handles(self):
 		kernel = Mock()
