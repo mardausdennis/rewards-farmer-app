@@ -113,6 +113,12 @@ def _supervise(kind, accounts, invoked_at, invoked_clock):
 	if deferred is not None and run_lock.status(directory=str(settings.user_data_dir())) is not None:
 		logger.info("Scheduled check skipped because browser profiles are in use")
 		return 3
+	if deferred is not None and deferred["gave_up"]:
+		# A full-screen app or presentation is still in front after the whole
+		# wait. Leave this slot out instead of starting Edge behind it; the next
+		# scheduled check runs as usual. Nothing is recorded, opened or notified.
+		logger.info("Scheduled check skipped because a full-screen app or presentation was still open after %s seconds", deferred["waited_s"])
+		return 0
 	if kind == "check_now":
 		args = ["--unattended", "--check-only"]
 	elif kind == "run_now":
