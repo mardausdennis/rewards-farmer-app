@@ -123,6 +123,14 @@ For OpenRouter, the code uses the OpenAI-compatible chat completions API at `htt
 
 If the configuration options are not provided, they default to `LLM_PROVIDER=local`, `LOCAL_LLM_BASE_URL=http://localhost:11434/v1`, `LOCAL_LLM_MODEL=gemma4:cloud`, and `OPENROUTER_MODEL=openrouter/free`.
 
+To change what the model is told, put a `prompts.json` next to `.env` (for the desktop app that is `%LOCALAPPDATA%\RewardsFarmer`). Each key replaces one built-in prompt and every key you leave out keeps the default: `quest_system` and `quest_user` for quest searches, where the task text is appended to `quest_user`, and `search_system`, `search_user` and `search_next` for the daily searches, where the seed word is appended to `search_user`. A file that is not valid JSON is ignored with a warning in the log.
+
+```json
+{
+  "quest_system": "Turn the task into a short Bing search query. Output only the query, no 'search for', no quotes."
+}
+```
+
 You must also provide an image for the script to upload to complete the visual search task. A helper script is included at `src/random_image_for_visual_search.py` that will download an image from Wikipedia named `visual_search.jpg` into the project root for you. You may also provide an image of your own, just ensure that the absolute path of the image is placed in the `VISUAL_SEARCH_IMAGE_PATH` constant at the top of `rewards_tasks.py`.
 
 ### Profile Setup

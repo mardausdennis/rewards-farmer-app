@@ -1,3 +1,4 @@
+import json
 import os
 import re
 from typing import Generator
@@ -5,9 +6,12 @@ import logging
 import random
 import requests
 import os
-from constants import REPO_ROOT
+from constants import DATA_HOME, REPO_ROOT
+from file_replace import read_file
 
 logger = logging.getLogger(__name__)
+
+PROMPTS_FILE_NAME = "prompts.json"
 
 DEFAULT_SYSTEM_PROMPT_FOR_SEARCH_QUEST = (
 	"You are a helpful assistant tasked with creating a search query based on a directive. "
@@ -37,6 +41,49 @@ DEFAULT_SYSTEM_PROMPT_FOR_SEARCH_POINTS = (
 DEFAULT_USER_PROMPT_FOR_SEARCH_POINTS_WITHOUT_DESC = """Generate the first search query based on the following word: """
 
 USER_PROMPT_FOR_SEARCH_QUERY_CONTINUATION = """Generate the next search query."""
+
+# Keys of prompts.json and the built-in text each one replaces.
+DEFAULT_PROMPTS = {
+	"quest_system": DEFAULT_SYSTEM_PROMPT_FOR_SEARCH_QUEST,
+	"quest_user": DEFAULT_USER_PROMPT_FOR_SEARCH_QUEST_WITHOUT_DESC,
+	"search_system": DEFAULT_SYSTEM_PROMPT_FOR_SEARCH_POINTS,
+	"search_user": DEFAULT_USER_PROMPT_FOR_SEARCH_POINTS_WITHOUT_DESC,
+	"search_next": USER_PROMPT_FOR_SEARCH_QUERY_CONTINUATION,
+}
+
+
+def load_prompts(path: str | None = None) -> dict[str, str]:
+	"""The prompts to send, with any text from prompts.json in the data folder.
+
+	The file is optional. Each key replaces one built-in prompt; a key that is
+	missing, blank or not text keeps the built-in one, and a file that cannot be
+	read leaves every built-in prompt in place. Problems are logged, never raised.
+	"""
+	prompts = dict(DEFAULT_PROMPTS)
+	path = path or os.path.join(DATA_HOME, PROMPTS_FILE_NAME)
+	try:
+		# Notepad may save UTF-8 with a byte order mark.
+		value = json.loads(read_file(path, encoding="utf-8-sig"))
+	except FileNotFoundError:
+		return prompts
+	except (OSError, ValueError) as exc:
+		logger.warning("%s could not be read (%s), using the built-in prompts", PROMPTS_FILE_NAME, type(exc).__name__)
+		return prompts
+	if not isinstance(value, dict):
+		logger.warning("%s must hold one JSON object, using the built-in prompts", PROMPTS_FILE_NAME)
+		return prompts
+	unknown = sorted(key for key in value if key not in DEFAULT_PROMPTS)
+	if unknown:
+		logger.warning("%s has unknown keys %s, they are ignored; known keys are %s", PROMPTS_FILE_NAME, ", ".join(map(str, unknown)), ", ".join(DEFAULT_PROMPTS))
+	for key in DEFAULT_PROMPTS:
+		if key not in value:
+			continue
+		text = value[key]
+		if isinstance(text, str) and text.strip():
+			prompts[key] = text
+		else:
+			logger.warning("%s key %s is empty or not text, using the built-in prompt", PROMPTS_FILE_NAME, key)
+	return prompts
 
 MAX_EMPTY_RETRIES = 5
 
@@ -137,14 +184,15 @@ def get_search_query_from_task_description(task_description: str) -> str:
 	# compat
 	if "lyrics of your favorite song" in task_description.lower(): return "sweet caroline lyrics"
 
+	prompts = load_prompts()
 	messages = [
 		{
 			"role": "system",
-			"content": DEFAULT_SYSTEM_PROMPT_FOR_SEARCH_QUEST
+			"content": prompts["quest_system"]
 		},
 		{
 			"role": "user",
-			"content": DEFAULT_USER_PROMPT_FOR_SEARCH_QUEST_WITHOUT_DESC + task_description
+			"content": prompts["quest_user"] + task_description
 		}
 	]
 
@@ -159,14 +207,15 @@ def get_search_query_from_task_description(task_description: str) -> str:
 
 
 def get_related_search_queries(seed_word: str, num_queries: int=20) -> Generator[str, None, None]:
+	prompts = load_prompts()
 	messages = [
 		{
 			"role": "system",
-			"content": DEFAULT_SYSTEM_PROMPT_FOR_SEARCH_POINTS
+			"content": prompts["search_system"]
 		},
 		{
 			"role": "user",
-			"content": DEFAULT_USER_PROMPT_FOR_SEARCH_POINTS_WITHOUT_DESC + seed_word
+			"content": prompts["search_user"] + seed_word
 		}
 	]
 
@@ -185,7 +234,7 @@ def get_related_search_queries(seed_word: str, num_queries: int=20) -> Generator
 
 				messages.append({
 					"role": "user",
-					"content": USER_PROMPT_FOR_SEARCH_QUERY_CONTINUATION
+					"content": prompts["search_next"]
 				})
 				continue
 			except Exception as exc:
